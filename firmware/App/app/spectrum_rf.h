@@ -15,6 +15,7 @@
 #ifndef APP_SPECTRUM_RF_H
 #define APP_SPECTRUM_RF_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef enum {
@@ -35,5 +36,25 @@ uint16_t spectrum_rf_normalize_rssi(spectrum_chip_t chip, uint16_t raw);
  * removed "Both" setting, and 0xFF, an erased store. */
 uint8_t         spectrum_rf_encode_chip(spectrum_chip_t chip);
 spectrum_chip_t spectrum_rf_decode_chip(uint8_t byte);
+
+/* True when a BK4829 sweep step from prev_f to f must re-route the receive
+ * path: it crosses the BK4815 band-code split (0x75, the shared front end --
+ * bk4815_band_code_split(), RxSplt) or the PA band split (PA_BAND_SPLIT, the
+ * 0x33 band pins).  The two splits differ (230 vs 280 MHz by default). */
+bool spectrum_rf_route_changed(uint32_t prev_f, uint32_t f,
+                               uint32_t rx_split, uint32_t pa_split);
+
+/* The spectrum's 8-byte store at 0xA148 has never been written: Data[0] is
+ * 0xFF, which no save produces (its step index 15 is out of range).  The
+ * caller then keeps the compiled defaults instead of decoding Data[0..3]. */
+bool spectrum_rf_store_erased(uint8_t data0);
+
+/* The trigger level in Data[3] (low byte) and Data[5] (high byte, 0..0x7F).
+ * SPECTRUM_RF_TRIGGER_AUTO (the screen's RSSI_MAX_VALUE) encodes as 0xFF/0xFF.
+ * A high byte above 0x7F -- an erased Data[5] or a save from before Data[5]
+ * was used -- decodes the low byte alone, with 0xFF meaning auto, as before. */
+#define SPECTRUM_RF_TRIGGER_AUTO 0xFFFFu
+void     spectrum_rf_encode_trigger(uint16_t level, uint8_t *lo, uint8_t *hi);
+uint16_t spectrum_rf_decode_trigger(uint8_t lo, uint8_t hi);
 
 #endif

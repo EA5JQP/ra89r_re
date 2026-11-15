@@ -42,13 +42,15 @@
 
 /* Port addition: a console trace of the spectrum's key, peak and listen
  * events (115200 on the console jack).  The blocking screen does not service
- * the console, so this is the only view into it on the radio.  Bring-up aid;
- * build with -DSPECTRUM_TRACE=0 to drop it. */
+ * the console, so this is the only view into it on the radio.  Bring-up aid,
+ * off by default: it is a blocking uart_printf on the USART1 that CAT and
+ * CHIRP share (a line per half-sweep, a 32 ms step capture and a register
+ * dump per listen-on).  Build with -DSPECTRUM_TRACE=1 for bench work. */
 #ifndef SPECTRUM_TRACE
-#define SPECTRUM_TRACE 1
+#define SPECTRUM_TRACE 0
 #endif
+#include "driver/uart.h"   /* SPECTRUM_DumpAudioRegs() serves the console '&' too */
 #if SPECTRUM_TRACE
-#include "driver/uart.h"
 #define SPEC_TRACE(...) uart_printf(__VA_ARGS__)
 #else
 #define SPEC_TRACE(...) do { } while (0)
@@ -147,11 +149,16 @@ static uint16_t interlacePhase = 0;
 // BlitFullScreen burst.
 static uint8_t renderPage = 0;
 
-// Decoupled render timer: Render() fires every RENDER_PERIOD_TICKS ticks
-// regardless of step count, keeping it above the ~9 Hz flutter-fusion
-// threshold that would cause an audible "tac" if tied to the sweep rate.
-static uint16_t renderTimer = 0;
-#define RENDER_PERIOD_TICKS 20
+// Decoupled render timer: Render() fires every RENDER_PERIOD_MS regardless of
+// step count, keeping it above the ~9 Hz flutter-fusion threshold that would
+// cause an audible "tac" if tied to the sweep rate.
+// Port adaptation: timed from systick_millis(), not counted in ticks.  The K1
+// counts 20 ticks of ~1 ms; a tick here is a whole settled RSSI read (~8 ms on
+// the BK4829, ~24 ms on the BK4815), which made a redraw every 0.2-0.5 s.
+// RENDER_MIN_MS paces the redrawScreen requests (STILL asks every tick).
+static uint32_t lastRenderMs = 0;
+#define RENDER_PERIOD_MS 100u
+#define RENDER_MIN_MS     20u
 
 // Disabling automatic DbMax and squelch trigger settings
 static bool manualSetFlag = false;
@@ -235,6 +242,23 @@ static void LoadSettings()
     uint8_t Data[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     PY25Q16_ReadBuffer(0x00A148, Data, sizeof(Data));
 
+    // Data[4]: the port's transceiver choice (spectrum_chip_t)
+    settings.chip = spectrum_rf_decode_chip(Data[4]);
+
+    /* Port addition: a never-written store reads all 0xFF, which decoded to
+     * manual mode with the "auto" trigger (never calibrated in manual, so it
+     * never listened) and 16 bins.  Keep the defaults instead. */
+    if (spectrum_rf_store_erased(Data[0]))
+    {
+        settings.scanStepIndex = S_STEP_25_0kHz;
+        settings.stepsCount = STEPS_64;
+        settings.listenBw = BK4819_FILTER_BW_WIDE;
+        manualSetFlag = false;
+        autoSensitivity = AUTO_SENS_NORMAL;
+        settings.rssiTriggerLevel = RSSI_MAX_VALUE;
+        return;
+    }
+
     // Data[0]: scanStepIndex (7:4), stepsCount (3:2), listenBw (1:0)
     settings.scanStepIndex = (Data[0] >> 4) & 0x0F;
     if (settings.scanStepIndex > 14)
@@ -258,11 +282,10 @@ static void LoadSettings()
     if (Data[2] <= 28)
         settings.dbMax = (int)Data[2] * 5 - 130;
 
-    // Data[3]: rssiTriggerLevel as uint8_t (0xFF = auto)
-    settings.rssiTriggerLevel = (Data[3] == 0xFF) ? RSSI_MAX_VALUE : Data[3];
-
-    // Data[4]: the port's transceiver choice (spectrum_chip_t)
-    settings.chip = spectrum_rf_decode_chip(Data[4]);
+    // Data[3]: rssiTriggerLevel low byte (0xFF = auto); Data[5]: its high
+    // byte (port addition -- the BK4815's x4 scale puts carriers near 376;
+    // erased or a pre-Data[5] save decodes Data[3] alone, see spectrum_rf.h)
+    settings.rssiTriggerLevel = spectrum_rf_decode_trigger(Data[3], Data[5]);
 }
 
 static void SaveSettings()
@@ -279,8 +302,8 @@ static void SaveSettings()
     // Data[2]: dbMax encoded as (dbMax + 130) / 5
     Data[2] = (uint8_t)((settings.dbMax + 130) / 5);
 
-    // Data[3]: rssiTriggerLevel as uint8_t (0xFF = auto)
-    Data[3] = (settings.rssiTriggerLevel == RSSI_MAX_VALUE) ? 0xFF : (uint8_t)settings.rssiTriggerLevel;
+    // Data[3]/Data[5]: rssiTriggerLevel low/high byte (0xFF/0xFF = auto)
+    spectrum_rf_encode_trigger(settings.rssiTriggerLevel, &Data[3], &Data[5]);
 
     // Data[4]: the port's transceiver choice (spectrum_chip_t)
     Data[4] = spectrum_rf_encode_chip(settings.chip);
@@ -435,18 +458,39 @@ static void ToggleAFBit(bool on)
     /* Port addition: a BK4815 listen opens the BK4815's own AF (0x49) and
      * keeps the BK4829's 0x47 muted -- on a BK4815 lane the BK4829 does not
      * hear the carrier, so its AF only adds noise (driver/rx.c,
-     * rx_apply_audio_gate(); the BK4815's output needs 0x0C = 0x0203). */
-    if (activeChip == SPECTRUM_CHIP_4815)
-    {
-        bk4815_set_af(on);
-        on = false;
-    }
+     * rx_apply_audio_gate(); the BK4815's output needs 0x0C = 0x0203).
+     * Both chips are written every time: the other one's AF can be open from
+     * a chip toggle, a reset to defaults, or a BK4815-lane VFO that had its
+     * squelch open on entry, and it would mix noise into every listen. */
+    bk4815_set_af(on && activeChip == SPECTRUM_CHIP_4815);
+    on = on && activeChip != SPECTRUM_CHIP_4815;
 
     uint16_t reg = BK4819_ReadRegister(BK4819_REG_47);
     reg &= ~(1 << 8);
     if (on)
         reg |= on << 8;
     BK4819_WriteRegister(BK4819_REG_47, reg);
+}
+
+/* Port addition: what a BK4815 spectrum can do.  It demodulates FM only (the
+ * label went AM/USB while RADIO_SetModulation() changed the unused BK4829),
+ * its only bandwidth control is the 25 / 12.5 kHz spacing (a 6.25k label ran
+ * 12.5), and the STILL register menu is the BK4829's.  Applied whenever the
+ * chip becomes the BK4815. */
+static void ApplyChipLimits(void)
+{
+    if (activeChip != SPECTRUM_CHIP_4815)
+        return;
+
+    if (settings.listenBw == BK4819_FILTER_BW_NARROWER)
+        settings.listenBw = BK4819_FILTER_BW_NARROW;
+    if (settings.modulationType != MODULATION_FM)
+    {
+        settings.modulationType = MODULATION_FM;
+        RADIO_SetModulation(MODULATION_FM);
+    }
+    menuState = 0;
+    redrawScreen = true;
 }
 
 static const BK4819_REGISTER_t registers_to_save[] = {
@@ -535,15 +579,23 @@ static void SetFScan(uint32_t f)
     {
         /* Port addition: the FAST scanner's BK4815 probe (app/chFrScanner.c,
          * ScanFast4815Read): tune + band register; the settle is in GetRssi(). */
+        const uint16_t code = bk4815_band_code_for(f);
+
         fMeasure = f;
         bk4815_set_frequency(f, false);
-        bk4815_set_band(bk4815_band_code_for(f));
+        if (code != bk4815_band_code())   /* skip the SPI write per bin */
+            bk4815_set_band(code);
         return;
     }
 
-    // Refresh RF path only when crossing the VHF/UHF boundary (280 MHz)
-    if ((f < 28000000) != (fMeasure < 28000000))
-        SetChipRoute(f);   // Port adaptation: the board's band/route, not the K1 LNA pins
+    /* Port adaptation: refresh the board's band/route (not the K1 LNA pins)
+     * only when the step crosses a split: the BK4815 band code (0x75, which
+     * switches the shared front end; RxSplt, 230 MHz by default) or the PA
+     * band pins (280 MHz).  The K1 re-routed at 280 alone, so a sweep across
+     * the receive split kept the wrong front end (~30 dB down). */
+    if (bk4815_band_code_for(f) != bk4815_band_code() ||
+        spectrum_rf_route_changed(fMeasure, f, bk4815_band_code_split(), PA_BAND_SPLIT))
+        SetChipRoute(f);
     fMeasure = f;
     BK4819_SetFrequency(f);
     BK4819_WriteRegister(BK4819_REG_30, 0);
@@ -781,7 +833,6 @@ static void ToggleAudio(bool on)
  * prints the same set in normal receive, so the two can be compared. */
 void SPECTRUM_DumpAudioRegs(const char *tag)
 {
-#if SPECTRUM_TRACE
     static const uint8_t r29[] = { 0x13, 0x2A, 0x30, 0x31, 0x33, 0x37, 0x3D,
                                    0x42, 0x43, 0x47, 0x48, 0x50, 0x67, 0x73, 0x7E };
     static const uint8_t r15[] = { 0x01, 0x0C, 0x16, 0x2B, 0x44, 0x49, 0x6D,
@@ -795,9 +846,6 @@ void SPECTRUM_DumpAudioRegs(const char *tag)
     for (i = 0; i < sizeof r15; i++)
         uart_printf(" %02x=%04x", (uint32_t)r15[i], (uint32_t)bk4815_read_reg(r15[i]));
     uart_printf("\r\n");
-#else
-    (void)tag;
-#endif
 }
 
 static void ToggleRX(bool on)
@@ -833,7 +881,9 @@ static void ToggleRX(bool on)
         if (activeChip != SPECTRUM_CHIP_4815)
             BK4819_WriteRegister(0x43, listenBWRegValues[settings.listenBw]);
         setTailFoundInterrupt();
+    #if SPECTRUM_TRACE
         SPECTRUM_DumpAudioRegs("spec: listen");
+    #endif
     #else
         listenT = 1000;
         if (activeChip != SPECTRUM_CHIP_4815)
@@ -1131,6 +1181,10 @@ static void RearmRuntimeState()
 // context (center/range). Persist only fields that are normally saved.
 static void ResetSpectrumToDefaults()
 {
+    /* Port addition: leave the listen on the chip that opened it, before the
+     * chip changes (ToggleAFBit() closes the active chip's AF). */
+    ToggleRX(false);
+
     manualSetFlag = false;
     autoSensitivity = AUTO_SENS_NORMAL;
     monitorMode = false;
@@ -2045,7 +2099,9 @@ static bool OnKeyDownCommon(uint8_t key) {
         UpdateRssiTriggerLevel(isTrue);
         return true;
     case KEY_0:
-        ToggleModulation();
+        /* Port addition: the BK4815 listens FM only (ApplyChipLimits()). */
+        if (activeChip != SPECTRUM_CHIP_4815)
+            ToggleModulation();
         return true;
     case KEY_6:
         ToggleListeningBW();
@@ -2186,6 +2242,10 @@ static void OnKeyDownStill(KEY_Code_t key) {
         monitorMode = !monitorMode;
         break;
     case KEY_MENU:
+        /* Port addition: the LNAs/LNA/PGA menu edits the BK4829's REG_13;
+         * there is no menu on the BK4815. */
+        if (activeChip == SPECTRUM_CHIP_4815)
+            break;
         menuState = (menuState == ARRAY_SIZE(registerSpecs) - 1) ? 1 : menuState + 1;
         redrawScreen = true;
         break;
@@ -2268,6 +2328,11 @@ static void RenderStill()
         uint8_t x = Rssi2PX(settings.rssiTriggerLevel, 0, 121);
         gFrameBuffer[2][METER_PAD_LEFT + x] = 0b11111111;
     }
+
+    /* Port addition: the LNAs/LNA/PGA row shows the BK4829's REG_13, which
+     * does not apply to a BK4815 listen (no menu there, OnKeyDownStill()). */
+    if (activeChip == SPECTRUM_CHIP_4815)
+        return;
 
     const uint8_t PAD_LEFT = 4;
     const uint8_t CELL_WIDTH = 30;
@@ -2436,6 +2501,7 @@ static bool HandleUserInput()
                 chipKeyLongHandled = true;
                 ToggleRX(false);
                 settings.chip = activeChip = spectrum_rf_next_chip(settings.chip);
+                ApplyChipLimits();
                 RequestAutoTriggerRecalibration();
                 RelaunchScan();
                 redrawStatus = true;
@@ -2789,21 +2855,23 @@ static void Tick()
         BACKLIGHT_Update();
     }
 
-#ifdef ENABLE_SCAN_RANGES
     if (gNextTimeslice_500ms)
     {
         gNextTimeslice_500ms = false;
 
+        /* Port adaptation: RelaunchScan() locks the keypad until the
+         * half-sweep ends -- up to ~3 s on the BK4815 at 128 bins, EXIT
+         * included.  Unlock it on the 500 ms slice whatever the step count. */
+        preventKeypress = false;
+
+#ifdef ENABLE_SCAN_RANGES
         // For large scans (>128 steps), refresh display periodically but
         // wait for the full sweep to complete before triggering listen mode.
         // This avoids showing stale rssiHistory data from a previous sweep.
         if (GetStepsCount() > 128 && !isListening)
-        {
             redrawScreen = true;
-            preventKeypress = false;
-        }
-    }
 #endif
+    }
 
     if (!preventKeypress)
     {
@@ -2835,11 +2903,16 @@ static void Tick()
         redrawStatus = false;
         statuslineUpdateTimer = 0;
     }
-    // Render at a fixed rate (RENDER_PERIOD_TICKS) independent of step count,
+    // Render at a fixed rate (RENDER_PERIOD_MS) independent of step count,
     // so the CPU burst from Render() never falls below the ~9 Hz flutter-fusion
     // threshold regardless of how many steps the scan uses.  redrawScreen can
-    // still force an immediate repaint (key presses, settings changes, etc.).
-    if (redrawScreen || ++renderTimer >= RENDER_PERIOD_TICKS)
+    // still force a prompt repaint (key presses, settings changes, etc.).
+    const uint32_t nowMs = systick_millis();
+    const uint32_t sinceRender = nowMs - lastRenderMs;
+    bool rendered = false;
+
+    if (sinceRender >= RENDER_PERIOD_MS ||
+        (redrawScreen && sinceRender >= RENDER_MIN_MS))
     {
         Render();
         // For K5Viewer
@@ -2847,10 +2920,23 @@ static void Tick()
             K5VIEWER_Update(false);
         #endif
         redrawScreen = false;
-        renderTimer = 0;
+        lastRenderMs = nowMs;
+        rendered = true;
     }
 
-    // Send one framebuffer page to the display per tick (~47 Hz full refresh).
+    // Port adaptation: while sweeping, blit the whole frame right after a
+    // render -- one page per tick took ~170 ms to paint the BK4815's frame.
+    // While listening keep the one-page-per-tick blit: it spreads the LCD
+    // traffic so the receive audio stays quiet.
+    if (!isListening)
+    {
+        if (rendered)
+        {
+            ST7565_BlitFullScreen();
+            renderPage = 0;
+        }
+        return;
+    }
     ST7565_BlitLine(renderPage);
     if (++renderPage >= FRAME_LINES)
         renderPage = 0;
@@ -2908,8 +2994,16 @@ void APP_RunSpectrum()
     newScanStart = true;
     scanStartFromLeft = true;
 
+    /* Port addition: audioState is a static that survives the last session,
+     * and ToggleRX(true) below is a no-op (isListening is already true), so
+     * a second entry with the squelch open kept the amplifier on through the
+     * sweep.  Start from a known-off amplifier. */
+    AUDIO_AudioPathOff();
+    audioState = false;
+
     ToggleRX(true), ToggleRX(false); // hack to prevent noise when squelch off
     RADIO_SetModulation(settings.modulationType = gTxVfo->Modulation);
+    ApplyChipLimits();   // Port addition: the BK4815 listens FM, 25/12.5 kHz
 
 #ifdef ENABLE_FEAT_F4HWN_SPECTRUM
     BK4819_SetFilterBandwidth(settings.listenBw, false);

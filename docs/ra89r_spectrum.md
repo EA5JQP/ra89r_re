@@ -69,6 +69,18 @@ It is:
   (`stock_eeprom.bin`).  An erased or invalid byte -- including `2`, the removed
   `Both` -- decodes to `4829`.
 
+The store's layout (`LoadSettings()`/`SaveSettings()`; the codecs are in
+`spectrum_rf.c`):
+
+| byte | content |
+|---|---|
+| `Data[0]` | step index (7:4), steps count (3:2), listen BW (1:0).  `0xFF` = **never written**: the compiled defaults are kept for `Data[0..3]` (auto trigger, NORM, 25 kHz, 64 bins).  Upstream decoded it as manual mode with the "auto" trigger -- which manual mode never calibrates, so it never listened -- and 16 bins |
+| `Data[1]` | manual flag (0), auto sensitivity (2:1) |
+| `Data[2]` | dbMax as `(dbMax + 130) / 5` |
+| `Data[3]` | trigger level, low byte (`0xFF` with `Data[5] = 0xFF` = auto) |
+| `Data[4]` | the chip (`spectrum_chip_t`) |
+| `Data[5]` | trigger level, high byte `0..0x7F` (port addition, 2026-11-15).  Upstream saved the trigger as one byte: 260 came back as 4 (open on everything) and 255 as "auto", and the BK4815's ×4 scale puts carriers near 376.  A byte above `0x7F` -- erased, or a save from before -- decodes `Data[3]` alone, as before |
+
 ### Why there is no "Both"
 
 An earlier revision had a third setting, `Both`, alternating the chip per swept
@@ -100,8 +112,15 @@ receiver (`driver/rx.c`):
   BK4815 lane (and the reverse for the BK4829) — with both set the BK4815 hears
   nothing (radio 2026-10-21).  `pa_select_band()` keeps `pa`'s band state and
   the BK4815's `0x75` consistent.  It runs on every full tune (`SetF`: peak,
-  listen, exit), at each sweep start (`InitScan`), and when a BK4829 sweep
-  crosses 280 MHz — not per step.
+  listen, exit), at each sweep start (`InitScan`), and when a BK4829 sweep step
+  crosses a split — not per step.  Two splits apply: the BK4815 band code
+  (`0x75`, which switches the shared front end for both chips; `RxSplt`,
+  230 MHz by default) and the PA band pins (`PA_BAND_SPLIT`, 280 MHz).  Until
+  2026-11-15 the sweep re-routed at a hard-coded 280 MHz only, so a span across
+  the receive split kept the start bin's front end (~30 dB down by the
+  `bk4815.c` measurements); the predicate is `spectrum_rf_route_changed()`,
+  host-tested.  A BK4815 sweep writes `0x75` only when the bin's band code
+  differs from the last one written.
 - **A BK4815 sweep start** (`InitScan`) also idles the BK4815's T/R state
   (`0x0C = 0x0A03`, restored to its entry state on exit), runs its receive
   entry (the `0x70` restart) and waits (≤ 50 ms) for `0x44` to leave 0.  Without
@@ -114,7 +133,20 @@ receiver (`driver/rx.c`):
 | full tune (`SetF`) | `BK4819_SetFrequency` + route + `REG_30` | `bk4815_set_frequency` + `bk4815_receive_entry` (bandwidth from the listen BW) + the BK4829 tuned to the same channel + route |
 | RSSI | the FAST scanner's settled read, `CHFRSCANNER_ReadRssiSettled()` | `Read4815Settled()`: the value after the meter's 2nd update (≤ 24 ms), normalized |
 | filter BW (`0x43`) | written per step | skipped (the BK4815 keeps its receive entry's spacing) |
-| listen AF | `0x30` bit 9 + `0x47` bit 8 (upstream) | `bk4815_set_af` (`0x49`) **and** the BK4829's `0x30` bit 9 + `0x47` |
+| listen AF | `0x30` bit 9 + `0x47` bit 8 (upstream); the BK4815's `0x49` closed | `bk4815_set_af` (`0x49`) **and** the BK4829's `0x30` bit 9 + `0x47` muted |
+| modulation (`KEY_0`) | FM / AM / USB (upstream) | FM only: forced on entry and on the toggle, `KEY_0` ignored |
+| listen BW (short `6`) | 25 / 12.5 / 6.25k | 25 / 12.5 (a saved `6.25k` is clamped to 12.5) |
+| STILL `LNAs/LNA/PGA` menu (`REG_13`) | upstream | absent (it edits the BK4829) |
+
+Every listen on/off writes **both** chips' AF (`ToggleAFBit()`): the chip that
+is not listening is closed.  Before 2026-11-15 only the active chip's was
+written, so a BK4815 `0x49` left open -- by the reset-to-defaults long MENU
+from a BK4815 listen (it changed the chip before closing the listen), or by a
+BK4815-lane VFO with its squelch open on entry -- mixed noise into every later
+BK4829 listen.  The entry also switches the audio amplifier off and resets its
+`audioState`: that static survived the previous session and the entry's
+`ToggleRX(true)` is a no-op, so a second entry with the squelch open kept the
+amplifier on through the sweep.
 
 **The RSSI reads are the measured part.**
 
@@ -165,11 +197,41 @@ kept on `driver/bk4815-tuning` (`docs/ra89r_bk4815.md`, top notes): `0x75` bit
 10 = 1 (the part had received f − 275 kHz) and the `0x0C` un-park.
 
 The `spec:` console trace (key, peak, listen, half-sweep and per-second sweep
-lines, and the BK4815 step response on a tune to a peak) is on while the
-feature is radio-gated: `SPECTRUM_TRACE` in `app/spectrum.c`, `-DSPECTRUM_TRACE=0`
-drops it.
+lines, the BK4815 step response on a tune to a peak and a register dump per
+listen-on) is **off by default** since 2026-11-15: it is a blocking
+`uart_printf` on the USART1 that CAT and CHIRP share.  Build with
+`-DSPECTRUM_TRACE=1` for bench work.  `SPECTRUM_DumpAudioRegs()` itself stays
+in, because the console's `&` uses it.
+
+## Display and keypad timing
+
+The K1 counts `Render()` every 20 ticks and blits one LCD page per tick,
+assuming ~1 ms ticks.  A tick here is a settled RSSI read (~8 ms on the
+BK4829, ~23 ms on the BK4815), which gave a redraw every 0.2–0.5 s and
+~170 ms to paint a BK4815 frame.  Since 2026-11-15 `Render()` runs every
+100 ms from `systick_millis()` (a `redrawScreen` request after 20 ms at the
+earliest); while sweeping the whole frame is blitted after a render, while
+listening the one-page-per-tick blit stays (it spreads the LCD traffic so the
+receive audio stays quiet).
+
+`RelaunchScan()` locks the keypad until the half-sweep ends; upstream
+unlocked it on the 500 ms slice only above 128 bins, so EXIT was dead for up
+to ~3 s after an UP/DOWN on a 128-bin BK4815 sweep.  The 500 ms slice now
+unlocks it whatever the step count.
 
 ## Open / radio-gated
+
+- **The 2026-11-15 review fixes are not yet run on the radio** (branch
+  `driver/spectrum-fixes`; the plan's checks: a BK4829 span across 230 MHz,
+  clean BK4829 listen after a BK4815 one and a long MENU, a silent sweep on a
+  second entry, the erased store, a manual trigger above 255 across a power
+  cycle, EXIT within ~0.5 s on a 128-bin BK4815 sweep, the BK4815 FM-only
+  controls, smooth display and no tick in listen audio, and the 446.01875
+  regression on both chips).
+- **dBm figures are uncalibrated**: both chips use the K1's
+  `dBmCorrTable[gRxVfo->Band]` and one formula.
+- **A BK4829 span across the split sees two noise floors** (~100 vs ~55); the
+  auto trigger follows the lower one.
 
 - **VHF on either chip is not measured** (the tinySA was on its high-output
   connector).  The BK4815 below 134 MHz is unproven.
