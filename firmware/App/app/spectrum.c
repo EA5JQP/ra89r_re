@@ -2664,7 +2664,7 @@ static void UpdateScan()
 #endif
 
     bool atEnd = scanForward ? (scanInfo.i >= scanInfo.measurementsCount - 1)
-                             : (scanInfo.i <= 1);
+                             : (scanInfo.i == 0);
 
     if (!atEnd)
     {

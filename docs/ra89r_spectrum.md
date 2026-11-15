@@ -219,6 +219,9 @@ unlocked it on the 500 ms slice only above 128 bins, so EXIT was dead for up
 to ~3 s after an UP/DOWN on a 128-bin BK4815 sweep.  The 500 ms slice now
 unlocks it whatever the step count.
 
+A backward half-sweep ends at bin 0 (upstream `i <= 1` measured bin 0 once
+per two round trips).
+
 ## Open / radio-gated
 
 - **The 2026-11-15 review fixes are not yet run on the radio** (branch
