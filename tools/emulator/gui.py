@@ -20,21 +20,13 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
+import face  # noqa: E402
 import panel  # noqa: E402
 import run  # noqa: E402
 
-SCALE = 5
+HEIGHT = 900            # starting height of the window, if the screen has room
+SMALLEST = 300          # the radio can be shrunk down to this height
 
-# (model name, label) by row.  The labels are what is printed on the radio,
-# which is not the K1 name for three of them.
-SIDE_KEYS = [("PTT", "PTT"), ("SIDE1", "Side 1"), ("SIDE2", "Side 2"), ("PTT2", "PTT 2")]
-KEYPAD = [
-    [("MENU", "F (menu)"), ("UP", "▲"), ("DOWN", "▼"), ("EXIT", "A/B (exit)")],
-    [("1", "1"), ("2", "2"), ("3", "3")],
-    [("4", "4"), ("5", "5"), ("6", "6")],
-    [("7", "7"), ("8", "8"), ("9", "9")],
-    [("STAR", "*"), ("0", "0"), ("F", "#")],
-]
 PC_KEYS = {
     "Up": "UP", "Down": "DOWN", "Return": "MENU", "KP_Enter": "MENU",
     "Escape": "EXIT", "numbersign": "F", "asterisk": "STAR", "KP_Multiply": "STAR",
@@ -104,35 +96,40 @@ class Radio:
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, radio):
-        super().__init__(application=app, title="RA89R emulator", resizable=False)
+        super().__init__(application=app, title="RA89R emulator")
         self.radio = radio
         self.shown = None
 
-        self.screen = Gtk.Picture(can_shrink=False)
-        self.screen.set_size_request(panel.WIDTH * SCALE, panel.HEIGHT * SCALE)
-        self.status = Gtk.Label(label="starting…", xalign=0)
+        self.mouse_key = None
+        self.face = Gtk.DrawingArea(hexpand=True, vexpand=True, has_tooltip=True)
+        # the content size is a minimum; the starting size is set below
+        self.face.set_content_width(round(face.WIDTH * SMALLEST / face.HEIGHT))
+        self.face.set_content_height(SMALLEST)
+        self.face.set_draw_func(self.draw)
+        self.face.connect("query-tooltip", self.on_tooltip)
+        click = Gtk.GestureClick()
+        click.connect("pressed", self.on_press)
+        click.connect("released", self.on_release)
+        click.connect("cancel", self.on_release)
+        click.connect("unpaired-release", self.on_release)
+        self.face.add_controller(click)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _c, x, y: self.face.set_cursor_from_name(
+            "pointer" if self.key_under(x, y) else None))
+        self.face.add_controller(motion)
+        self.status = Gtk.Label(label="starting…")
 
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        for name, label in SIDE_KEYS:
-            side.append(self.button(name, label))
-
-        pad = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True,
-                       halign=Gtk.Align.CENTER)
-        for row, keys in enumerate(KEYPAD):
-            for column, (name, label) in enumerate(keys):
-                button = self.button(name, label)
-                button.set_size_request(90, -1)
-                pad.attach(button, column, row, 1, 1)
-
-        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        for widget in (self.screen, self.status, pad, self.signal_row()):
-            right.append(widget)
-
-        box = Gtk.Box(spacing=10, margin_top=12, margin_bottom=12,
-                      margin_start=12, margin_end=12)
-        box.append(side)
-        box.append(right)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=8,
+                      margin_bottom=10, margin_start=12, margin_end=12)
+        for widget in (self.face, self.status, self.signal_row()):
+            box.append(widget)
         self.set_child(box)
+        monitors = self.get_display().get_monitors()
+        screen = min((monitors.get_item(i).get_geometry().height
+                      for i in range(monitors.get_n_items())), default=HEIGHT)
+        # leave room for the desktop's bars and the title bar
+        height = min(HEIGHT, int(screen * 0.85))
+        self.set_default_size(round(face.WIDTH * height / face.HEIGHT), height)
 
         keyboard = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keyboard.connect("key-pressed", self.on_key, True)
@@ -140,7 +137,8 @@ class Window(Gtk.ApplicationWindow):
         self.add_controller(keyboard)
         # a key released while the window is not focused is never reported
         self.connect("notify::is-active",
-                     lambda *_: self.is_active() or radio.release_all())
+                     lambda *_: self.is_active() or (radio.release_all(),
+                                                     self.face.queue_draw()))
 
         GLib.timeout_add(50, self.refresh)
 
@@ -176,15 +174,42 @@ class Window(Gtk.ApplicationWindow):
             return
         self.radio.signal(mhz, self.dbm.get_value_as_int(), "".join(tone.split()))
 
-    def button(self, name, label):
-        button = Gtk.Button(label=label, focusable=False)
-        click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        click.connect("pressed", lambda *_: self.radio.key(name, True))
-        click.connect("released", lambda *_: self.radio.key(name, False))
-        click.connect("cancel", lambda *_: self.radio.key(name, False))
-        click.connect("unpaired-release", lambda *_: self.radio.key(name, False))
-        button.add_controller(click)
-        return button
+    def placement(self):
+        """Scale and offset that centre the radio in the drawing area."""
+        width, height = self.face.get_width(), self.face.get_height()
+        scale = min(width / face.WIDTH, height / face.HEIGHT) or 1
+        return scale, (width - face.WIDTH * scale) / 2, (height - face.HEIGHT * scale) / 2
+
+    def key_under(self, x, y):
+        scale, left, top = self.placement()
+        return face.key_at((x - left) / scale, (y - top) / scale)
+
+    def draw(self, _area, cr, _width, _height):
+        scale, left, top = self.placement()
+        cr.translate(left, top)
+        cr.scale(scale, scale)
+        face.draw(cr, self.shown, self.radio.held)
+
+    def on_press(self, _gesture, _count, x, y):
+        self.set_focus(None)
+        self.mouse_key = self.key_under(x, y)
+        if self.mouse_key:
+            self.radio.key(self.mouse_key, True)
+            self.face.queue_draw()
+
+    def on_release(self, *_):
+        if self.mouse_key:
+            self.radio.key(self.mouse_key, False)
+            self.mouse_key = None
+            self.face.queue_draw()
+
+    def on_tooltip(self, _widget, x, y, _keyboard, tooltip):
+        name = self.key_under(x, y)
+        if name is None:
+            return False
+        shortcuts = [k for k, v in PC_KEYS.items() if v == name and not k.startswith("KP_")]
+        tooltip.set_text("%s  (%s)" % (name, ", ".join(shortcuts)) if shortcuts else name)
+        return True
 
     def on_key(self, _controller, keyval, _code, _state, down):
         if down and isinstance(self.get_focus(), Gtk.Text):
@@ -193,6 +218,7 @@ class Window(Gtk.ApplicationWindow):
         if name is None:
             return False
         self.radio.key(name, down)
+        self.face.queue_draw()
         return True
 
     def on_key_released(self, controller, keyval, code, state):
@@ -207,15 +233,10 @@ class Window(Gtk.ApplicationWindow):
         frame = self.radio.frame()
         if frame is None or frame == self.shown:
             return True
+        if self.shown is None:
+            self.status.set_label("")
         self.shown = frame
-        width, height, data = panel.rgb(frame, SCALE)
-        self.screen.set_paintable(Gdk.MemoryTexture.new(
-            width, height, Gdk.MemoryFormat.R8G8B8, GLib.Bytes.new(data), width * 3))
-        leds = frame[-1]
-        self.status.set_markup("<span foreground='%s'>●</span> TX   "
-                               "<span foreground='%s'>●</span> RX"
-                               % ("#e03030" if leds & 1 else "#808080",
-                                  "#20b040" if leds & 2 else "#808080"))
+        self.face.queue_draw()
         return True
 
 

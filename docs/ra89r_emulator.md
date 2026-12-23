@@ -6,15 +6,22 @@ It checks the firmware against **our model**, so nothing seen here counts as
 
 ## Use
 
-In a window, with clickable keys:
+In a window that looks like the front of the radio, with clickable keys:
 
 ```sh
 tools/emulator/gui.py firmware/build/Debug/ra89r_fw.bin --eeprom stock_eeprom.bin
 ```
 
-Hold a button for a long press.  PC keyboard: digits, Up, Down, Enter = F
-(menu), Esc = A/B (exit), `#`, `*`, Space = PTT, F1/F2 = side keys.  `--pty` adds
-the console.  Needs GTK 4 for Python (`python3-gobject`).
+Click a key on the drawing and hold for a long press; hovering names it and its
+PC key.  The radio's F is the model's `MENU`, A/B is `EXIT` and # is `F`.  The
+LED on top is green for receive and red for transmit.  PC keyboard: digits, Up,
+Down, Enter = F (menu), Esc = A/B (exit), `#`, `*`, Space = PTT, F1/F2 = side
+keys.  The window resizes.  `--pty` adds the console.  Needs GTK 4 for Python
+and cairo (`python3-gobject`, `python3-cairo`).
+
+The drawing (`face.py`) follows the pictures on the maker's product page; which
+orange key is `PTT` and which round one is `SIDE1` is assumed, and the flush key
+on the right and the knob do nothing.
 
 The stock firmware runs too, from a decoded image (`tools/ra89r.py decode`).
 It needs about 12 seconds of radio time to reach its main screen:
