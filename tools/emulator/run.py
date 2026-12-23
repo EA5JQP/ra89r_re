@@ -123,7 +123,7 @@ def main():
             except KeyboardInterrupt:
                 pass
             return 0
-        commands.append("quit")
+        commands += ["cpu PC", "quit"]
         proc = subprocess.run(
             renode_command(commands), capture_output=True, text=True, errors="replace"
         )
@@ -135,7 +135,7 @@ def main():
             with open(os.path.join(tmp, "uart.log"), "rb") as f:
                 uart = f.read().decode("latin-1")
         sys.stdout.write(uart)
-        if proc.returncode != 0 or not uart:
+        if proc.returncode != 0 or not os.path.exists(os.path.join(tmp, "frame.bin")):
             sys.stderr.write(proc.stdout[-4000:] + proc.stderr[-4000:])
             return 1
         if args.screen or args.png:

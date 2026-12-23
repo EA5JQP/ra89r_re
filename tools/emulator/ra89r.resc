@@ -3,6 +3,8 @@
 include $ORIGIN/ra89r_peripherals.cs
 mach create "ra89r"
 machine LoadPlatformDescription $ORIGIN/ra89r.repl
+# address 0 is the same flash, as on the chip after reset
+sysbus Redirect 0x0 0x08000000 0x60000
 sysbus LoadBinary $image 0x08000000
 cpu VectorTableOffset 0x08004000
 cpu PerformanceInMips 48

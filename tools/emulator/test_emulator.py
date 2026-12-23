@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Boot a built ra89r_fw in Renode and check console, flash, display and keys.
 
-    test_emulator.py [APP.bin]
+    test_emulator.py [APP.bin] [--stock STOCK.bin]
+
+--stock also boots a decoded stock image (tools/ra89r.py decode; not in the
+repository) and checks that it takes key presses.
 
 Needs Renode and a target build, so it is not part of firmware/tools/check_all.sh.
 """
+import argparse
 import os
 import subprocess
 import sys
@@ -14,19 +18,32 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 
-def screen(app, keys):
+def screen(app, keys, seconds=5):
     proc = subprocess.run(
         [sys.executable, os.path.join(HERE, "run.py"), app,
          "--eeprom", os.path.join(REPO, "stock_eeprom.bin"),
-         "--keys", keys, "--screen"],
+         "--keys", keys, "--screen", "--seconds", str(seconds)],
         capture_output=True, text=True, errors="replace", timeout=600)
-    start = proc.stdout.rfind("\n+---", 0, proc.stdout.rfind("\n+---"))
+    start = proc.stdout.rfind("+---", 0, proc.stdout.rfind("\n+---"))
     return proc.stdout[start:] if start >= 0 else ""
 
 
+def stock_checks(image):
+    before = screen(image, "", 12)
+    after = screen(image, "DOWN", 12)
+    return [
+        ("stock: reaches a screen", before.count("\u2588") > 100),
+        ("stock: takes a key press", bool(after) and after != before),
+    ]
+
+
 def main():
-    app = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        REPO, "firmware", "build", "Debug", "ra89r_fw.bin")
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("app", nargs="?", default=os.path.join(
+        REPO, "firmware", "build", "Debug", "ra89r_fw.bin"))
+    ap.add_argument("--stock")
+    args = ap.parse_args()
+    app = args.app
     with tempfile.TemporaryDirectory(prefix="ra89r-emu-test-") as tmp:
         trace = os.path.join(tmp, "rf.txt")
         proc = subprocess.run(
@@ -51,6 +68,8 @@ def main():
         ("draws the display", screens[0].count("\u2588") > 100),
         ("keys drive the menu", len(set(screens)) == 3),
     ]
+    if args.stock:
+        checks += stock_checks(args.stock)
     for name, ok in checks:
         print("%-28s %s" % (name, "ok" if ok else "FAIL"))
     if all(ok for _, ok in checks):

@@ -46,6 +46,10 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 value &= ~((1u << 1) | (1u << 17) | (1u << 25));
                 value |= (value & ((1u << 0) | (1u << 16) | (1u << 24))) << 1;
             }
+            else if(offset == 0x20 || offset == 0x24)   // BDCR/CSR: LSE, LSI
+            {
+                value = (value & ~2u) | ((value & 1u) << 1);
+            }
             else if(offset == 0x04)          // CFGR: SWS follows SW
             {
                 value = (value & ~0xCu) | ((value & 0x3u) << 2);
@@ -153,29 +157,117 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
     }
 
-    // DMA1.  Only channel 1 (the keypad's ADC scan) moves data: it fills its
-    // buffer with idle keypad levels and a battery reading, and CNDTR counts
-    // down on each read so "is the scan running" succeeds.
-    public class PY32_DMA : PY32_Registers
+    // DMA1, two uses only.  A channel reading the ADC (the keypad scan) has its
+    // buffer filled with the keypad levels and a battery reading, and CNDTR
+    // counts down on each read so "is the scan running" succeeds.  A channel
+    // aimed at a USART data register sends its bytes and raises
+    // transfer-complete.
+    public class PY32_DMA : PY32_Registers, INumberedGPIOOutput
     {
-        public PY32_DMA(IMachine machine) { sysbus = machine.GetSystemBus(this); }
+        public PY32_DMA(IMachine machine)
+        {
+            this.machine = machine;
+            sysbus = machine.GetSystemBus(this);
+            var lines = new Dictionary<int, IGPIO>();
+            for(var i = 0; i < 7; i++)
+            {
+                lines[i] = new GPIO();
+            }
+            Connections = lines;
+        }
+
+        public IReadOnlyDictionary<int, IGPIO> Connections { get; private set; }
 
         public override uint ReadDoubleWord(long offset)
         {
-            if(offset == 0x0C && (regs[0x08 / 4] & 1u) != 0)
+            var n = Channel(offset, 0x0C);
+            if(n >= 0 && Scans(n))
             {
                 reads++;
-                return 6u - (reads % 6u);
+                var length = lengths[n];
+                return length - (reads % length);
             }
             return regs[offset / 4];
         }
 
+        // Which channel has its register at this offset (first is channel 1's).
+        private int Channel(long offset, long first)
+        {
+            var n = (offset - first) / 0x14;
+            return offset >= first && n < 7 && (offset - first) % 0x14 == 0 ? (int)n : -1;
+        }
+
+        // Enabled and reading the ADC: the request can be routed to any channel.
+        private bool Scans(int n)
+        {
+            var block = (0x08 + 0x14 * n) / 4;           // CCR CNDTR CPAR CMAR
+            return (regs[block] & 1u) != 0 && regs[block + 2] == 0x4001244C;
+        }
+
         public override void WriteDoubleWord(long offset, uint value)
         {
-            base.WriteDoubleWord(offset, value);
-            if(offset == 0x08 && (value & 1u) != 0)
+            if(offset == 0x04)               // IFCR clears ISR; CGIF all four
             {
-                Fill();
+                for(var channel = 0; channel < 7; channel++)
+                {
+                    if((value & (1u << (4 * channel))) != 0)
+                    {
+                        value |= 0xFu << (4 * channel);
+                    }
+                }
+                regs[0] &= ~value;
+                UpdateInterrupts();
+                return;
+            }
+            var was = regs[offset / 4];
+            base.WriteDoubleWord(offset, value);
+            var n = Channel(offset, 0x08);
+            if(n < 0)
+            {
+                return;
+            }
+            if((value & 1u) != 0 && (was & 1u) == 0)
+            {
+                // our firmware keeps one round of the scan, the stock eight
+                lengths[n] = Math.Max(regs[(0x0C + 0x14 * n) / 4], 1u);
+                if(Scans(n))
+                {
+                    Fill(n);
+                }
+                else if((value & 0x10u) != 0)
+                {
+                    // Later, not now: the driver clears the USART's TC flag
+                    // after it enables the channel.
+                    machine.ScheduleAction(TimeInterval.FromMicroseconds(500), _ => Send(n));
+                }
+            }
+            UpdateInterrupts();
+        }
+
+        private void Send(int n)
+        {
+            var block = (0x08 + 0x14 * n) / 4;           // CCR CNDTR CPAR CMAR
+            var target = regs[block + 2];
+            if((regs[block] & 1u) == 0 ||
+               (target != 0x40013804 && target != 0x40004404 && target != 0x40004804))
+            {
+                return;
+            }
+            for(var i = 0u; i < regs[block + 1]; i++)
+            {
+                sysbus.WriteDoubleWord(target, sysbus.ReadByte(regs[block + 3] + i));
+            }
+            regs[block + 1] = 0;
+            regs[0] |= 3u << (4 * n);                    // GIF, TCIF
+            UpdateInterrupts();
+        }
+
+        private void UpdateInterrupts()
+        {
+            for(var n = 0; n < 7; n++)
+            {
+                var done = (regs[0] & (2u << (4 * n))) != 0;
+                Connections[n].Set(done && (regs[(0x08 + 0x14 * n) / 4] & 2u) != 0);
             }
         }
 
@@ -183,24 +275,29 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         public void SetSample(int rank, uint value)
         {
             samples[rank] = value;
-            if((regs[0x08 / 4] & 1u) != 0)
+            for(var n = 0; n < 7; n++)
             {
-                Fill();
+                if(Scans(n))
+                {
+                    Fill(n);
+                }
             }
         }
 
-        private void Fill()
+        private void Fill(int n)
         {
-            var target = regs[0x14 / 4];     // CMAR
-            for(var i = 0; i < samples.Length; i++)
+            var target = regs[(0x14 + 0x14 * n) / 4];    // CMAR
+            for(var i = 0u; i < lengths[n]; i++)
             {
-                sysbus.WriteDoubleWord(target + (uint)(4 * i), samples[i]);
+                sysbus.WriteDoubleWord(target + 4 * i, samples[i % (uint)samples.Length]);
             }
         }
 
         // ranks: PA2 PA3 PA6 PA7 PB0 (keys, idle high), PB1 (pack sense)
         private readonly uint[] samples = { 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xC30 };
         private uint reads;
+        private readonly uint[] lengths = new uint[7];
+        private readonly IMachine machine;
         private readonly IBusController sysbus;
     }
 
@@ -267,6 +364,19 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
         }
 
+        // One whole byte from the hardware SPI: returns what the chip shifts
+        // out during it.
+        public byte Transfer(byte value)
+        {
+            if(!selected)
+            {
+                return 0xFF;
+            }
+            var reply = output;
+            output = Byte(value);
+            return reply;
+        }
+
         private void Select(bool value)
         {
             if(value == selected)
@@ -313,7 +423,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 case 0x04: writeEnabled = false; return 0xFF;
                 case 0x05: return (byte)(writeEnabled ? 2 : 0);
                 case 0x9F: return 0x85;
-                case 0x02: case 0x03: case 0x20: case 0x90: return 0xFF;
+                case 0x02: case 0x03: case 0x0B: case 0x20: case 0x90: return 0xFF;
                 default:
                     this.Log(LogLevel.Warning, "unknown SPI flash command 0x{0:X2}", command);
                     return 0xFF;
@@ -345,7 +455,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 }
                 return command == 0x03 ? memory[address] : command == 0x90 ? (byte)0x85 : (byte)0xFF;
             }
-            if(command == 0x03)
+            if(command == 0x0B && index == 4)
+            {
+                return memory[address];      // fast read: one dummy byte first
+            }
+            if(command == 0x03 || command == 0x0B)
             {
                 address = (address + 1) & ((uint)memory.Length - 1);
                 return memory[address];
@@ -463,7 +577,9 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 if(read)
                 {
                     reading = true;
-                    output = registers[chip, register];
+                    // register 0 reads as the device id (docs/ra89r_bk4829.md, bk4815.md)
+                    output = register != 0 ? registers[chip, register]
+                                           : chip == 0 ? (ushort)0x4829 : (ushort)0x4816;
                     Shift();
                 }
             }
@@ -726,5 +842,45 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private bool cs = true, sck, dc, sda, red, green, on, inverse, dirty;
         private byte shift;
         private int bits, page, column, argument;
+    }
+
+    // SPI1, polled: a byte written to DR is exchanged with the flash at once.
+    [AllowedTranslations(AllowedTranslation.ByteToDoubleWord | AllowedTranslation.WordToDoubleWord)]
+    public class PY32_SPI : PY32_Registers
+    {
+        public PY32_SPI(PY32_SPIFlash flash) { this.flash = flash; }
+
+        public override void Reset()
+        {
+            base.Reset();
+            pending = false;
+        }
+
+        public override uint ReadDoubleWord(long offset)
+        {
+            if(offset == 0x08)               // SR: TXE always, RXNE after a byte
+            {
+                return pending ? 3u : 2u;
+            }
+            if(offset == 0x0C)
+            {
+                pending = false;
+            }
+            return regs[offset / 4];
+        }
+
+        public override void WriteDoubleWord(long offset, uint value)
+        {
+            if(offset == 0x0C)
+            {
+                regs[offset / 4] = flash.Transfer((byte)value);
+                pending = true;
+                return;
+            }
+            base.WriteDoubleWord(offset, value);
+        }
+
+        private bool pending;
+        private readonly PY32_SPIFlash flash;
     }
 }

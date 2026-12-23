@@ -17,13 +17,19 @@ cpu: CPU.CortexM @ sysbus
 usart1: UART.STM32_UART @ sysbus <0x40013800, +0x100>
     -> nvic@37
 
+usart2: UART.STM32_UART @ sysbus <0x40004400, +0x100>
+    -> nvic@38
+
 usart3: UART.STM32_UART @ sysbus <0x40004800, +0x100>
     -> nvic@39
 
 rcc: Miscellaneous.PY32_RCC @ sysbus 0x40021000
 flashRegs: Miscellaneous.PY32_Storage @ sysbus 0x40022000
 dma1: Miscellaneous.PY32_DMA @ sysbus 0x40020000
+    [0-6] -> nvic@[11-17]
 adc1: Miscellaneous.PY32_ADC @ sysbus 0x40012400
+pwr: Miscellaneous.PY32_Storage @ sysbus 0x40007000
+exti: Miscellaneous.PY32_Storage @ sysbus 0x40010400
 syscfg: Miscellaneous.PY32_Storage @ sysbus 0x40010000
 
 gpioA: Miscellaneous.PY32_GPIO @ sysbus 0x48000000
@@ -47,7 +53,14 @@ gpioD: Miscellaneous.PY32_GPIO @ sysbus 0x48000C00
 gpioE: Miscellaneous.PY32_GPIO @ sysbus 0x48001000
 
 tim1: Miscellaneous.PY32_Storage @ sysbus 0x40012C00
-tim4: Miscellaneous.PY32_Storage @ sysbus 0x40000800
+tim2: Timers.STM32_Timer @ sysbus <0x40000000, +0x400>
+    -> nvic@28
+    frequency: 48000000
+    initialLimit: 0xFFFF
+tim4: Timers.STM32_Timer @ sysbus <0x40000800, +0x400>
+    -> nvic@30
+    frequency: 48000000
+    initialLimit: 0xFFFF
 tim7: Miscellaneous.PY32_Storage @ sysbus 0x40001400
 dac1: Miscellaneous.PY32_Storage @ sysbus 0x40007400
 
@@ -63,3 +76,7 @@ rfBus: Miscellaneous.PY32_BKBus @ sysbus 0xF0000010
 panel: Miscellaneous.PY32_FrontPanel @ sysbus 0xF0000020
     dma: dma1
     PTT2 -> gpioB@9
+
+// the stock drives the same flash with the hardware SPI1 (our firmware bit-bangs it)
+spi1: Miscellaneous.PY32_SPI @ sysbus 0x40013000
+    flash: spiFlash
