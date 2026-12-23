@@ -50,6 +50,36 @@ The app is placed at `0x08004000` in an erased flash and started from its vector
 table.  `--eeprom` is read into memory and never written back.  With `--pty`,
 the first `--seconds` run before the PTY appears.
 
+## Without Renode: `ra89r-emu`
+
+`tools/webemu/` is a second emulator, our own core and the same models, in Rust,
+meant to run in a browser later
+(`docs/superpowers/plans/2026-12-23-web-emulator.md`).  It is a command-line
+program that needs neither Renode nor Python:
+
+```sh
+cd tools/webemu && cargo build --release
+target/release/ra89r-emu APP.bin --eeprom ../../stock_eeprom.bin \
+    -c "run 4; key MENU DOWN; signal 144.975 -70; run 2; screen"
+```
+
+Commands come from `-c` (separated by `;`) or from standard input, one per line:
+`run`, `send`, `key`, `tap`, `down`/`up`, `signal`, `screen`, `png`, `uart`,
+`reg`, `serial`, `speed`, `quit`; `--help` describes them.  The console output
+not asked for with `uart` is printed at the end.  `--bootloader bootloader.bin`
+starts from reset, `--rf-trace FILE` logs the RF writes, and the flash image is
+never written back.  Failures (an unsupported instruction, a bad command) exit
+non-zero.
+
+`serial tcp PORT` or `serial pty PATH` (Linux) runs the radio in real time with
+the console there, for other programs; add a number of seconds to stop by
+itself.
+
+`./test.py` runs the checks.  The stock firmware does **not** run on it yet (no
+FPU): use Renode.  Everything below on what is modelled holds for both, except
+that the CPU here is ours, one instruction per cycle at 48 MHz, and TIM2/TIM4
+only raise their update interrupt.
+
 ## The signal model
 
 One signal can be on the air: a frequency, a level and optionally a CTCSS tone

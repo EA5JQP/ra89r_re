@@ -1,7 +1,8 @@
 [package]
-name = "proto"
-version = "0.0.0"
+name = "ra89remu"
+version = "0.1.0"
 edition = "2021"
+license = "Apache-2.0"
 publish = false
 
 [lib]
@@ -12,3 +13,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[[bin]]
+name = "ra89r-emu"
+path = "src/main.rs"

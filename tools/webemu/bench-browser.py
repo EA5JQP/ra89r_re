@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench-browser.py APP.bin [BROWSER...]: the same benchmark in headless Firefox."""
+"""bench-browser.py APP.bin EEPROM.bin: bench.js in headless Firefox."""
 import http.server, os, shutil, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -7,14 +7,15 @@ PAGE = b"""<!doctype html><script type="module">
 import { bench } from './bench.js';
 const get = async (p) => new Uint8Array(await (await fetch(p)).arrayBuffer());
 try {
-    const wasm = await get('proto.wasm'), app = await get('app.bin');
-    for (let i = 0; i < 3; i++) await fetch('result', { method: 'POST', body: await bench(wasm, app) });
+    const wasm = await get('emu.wasm'), app = await get('app.bin'), eeprom = await get('eeprom.bin');
+    for (let i = 0; i < 3; i++) await fetch('result', { method: 'POST', body: await bench(wasm, app, eeprom) });
 } catch (e) { await fetch('result', { method: 'POST', body: 'error ' + e }); }
 await fetch('done', { method: 'POST' });
 </script>"""
 FILES = {"/": (None, "text/html"), "/bench.js": (os.path.join(HERE, "bench.js"), "text/javascript"),
-         "/proto.wasm": (os.path.join(HERE, "target/wasm32-unknown-unknown/release/proto.wasm"), "application/wasm"),
-         "/app.bin": (os.path.abspath(sys.argv[1]), "application/octet-stream")}
+         "/emu.wasm": (os.path.join(HERE, "target/wasm32-unknown-unknown/release/ra89remu.wasm"), "application/wasm"),
+         "/app.bin": (os.path.abspath(sys.argv[1]), "application/octet-stream"),
+         "/eeprom.bin": (os.path.abspath(sys.argv[2]), "application/octet-stream")}
 done = threading.Event()
 
 

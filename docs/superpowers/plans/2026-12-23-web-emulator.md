@@ -137,14 +137,37 @@ instructions per second, i7-8565U, machine otherwise quiet; gate 45:
 | WASM, Node 24 | 83-102 |
 | WASM, headless Firefox 160 | 41-62 on the first pass, 55-69 after |
 
-Rerun with `bench-node.mjs APP.bin` / `bench-browser.py APP.bin`; the function
-addresses in `src/work.rs` belong to the build of 2026-12-23.
+The prototype and its benchmark are in history (commit `705d1cb`); step 2
+replaced them.
 
 What it leaves out: interrupts and exceptions, SysTick, FPU, the rest of the
 instruction set, real peripheral models (the blit writes a peripheral every
 5-6 instructions, so their cost counts) and the stock firmware.  Firefox has
 the least margin.  **Decision: build our own core**, keeping this gate on each
 step.
+
+### Step 2 results (2026-12-23): passes
+
+`tools/webemu/` now boots `ra89r_fw` as a command-line program (`ra89r-emu`,
+`docs/ra89r_emulator.md`): the CPU with exceptions, SysTick and sleep, and the
+C# models ported.  `test.py` passes the eleven `ra89r_fw` checks of
+`test_emulator.py`, plus the bootloader, PTY and TCP ones.  With the same
+inputs and timing it draws the same screens as Renode and writes the same RF
+registers in the same order; only the number of the BK4815's periodic mute
+refreshes (`0x49`) differs.
+
+Speed, WebAssembly, `node bench.mjs` / `bench-browser.py` (million
+instructions/s; radio time against wall time):
+
+| phase | Node 24 | headless Firefox 160 |
+|---|---|---|
+| main screen, CPU 4% busy | 80-84 (41 x) | 41-64 (21-32 x) |
+| WFI ignored, CPU always busy (gate 45) | 90-91 (1.9 x) | 62-75 (1.3-1.6 x) |
+
+The always-busy phase is the firmware's own polling loops, not the stock's mix,
+which step 3 will show.  The stock stops at its first FPU instruction
+(`vpush`): step 3 needs the FPU.  `emu serve` and the live page belong to
+step 4.
 
 ## Steps, each with its gate
 
