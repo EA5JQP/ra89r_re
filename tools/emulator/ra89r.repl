@@ -1,0 +1,53 @@
+// Retevis RA89R: Puya PY32F403 (Cortex-M4F, 384K flash, 64K SRAM)
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x60000
+
+sram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x10000
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xF0
+    systickFrequency: 48000000
+    IRQ -> cpu@0
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4f"
+    nvic: nvic
+
+usart1: UART.STM32_UART @ sysbus <0x40013800, +0x100>
+    -> nvic@37
+
+usart3: UART.STM32_UART @ sysbus <0x40004800, +0x100>
+    -> nvic@39
+
+rcc: Miscellaneous.PY32_RCC @ sysbus 0x40021000
+flashRegs: Miscellaneous.PY32_Storage @ sysbus 0x40022000
+dma1: Miscellaneous.PY32_DMA @ sysbus 0x40020000
+adc1: Miscellaneous.PY32_ADC @ sysbus 0x40012400
+syscfg: Miscellaneous.PY32_Storage @ sysbus 0x40010000
+
+gpioA: Miscellaneous.PY32_GPIO @ sysbus 0x48000000
+    12 -> rfBus@2
+    15 -> spiFlash@0
+gpioB: Miscellaneous.PY32_GPIO @ sysbus 0x48000400
+    3 -> spiFlash@1
+    5 -> spiFlash@2
+    8 -> rfBus@0
+    12 -> rfBus@3
+    13 -> rfBus@1
+gpioC: Miscellaneous.PY32_GPIO @ sysbus 0x48000800
+gpioD: Miscellaneous.PY32_GPIO @ sysbus 0x48000C00
+gpioE: Miscellaneous.PY32_GPIO @ sysbus 0x48001000
+
+tim1: Miscellaneous.PY32_Storage @ sysbus 0x40012C00
+tim4: Miscellaneous.PY32_Storage @ sysbus 0x40000800
+tim7: Miscellaneous.PY32_Storage @ sysbus 0x40001400
+dac1: Miscellaneous.PY32_Storage @ sysbus 0x40007400
+
+// External SPI NOR flash: CS PA15, SCK PB3, MISO PB4, MOSI PB5
+spiFlash: Miscellaneous.PY32_SPIFlash @ sysbus 0xF0000000
+    MISO -> gpioB@4
+
+// BK4829 (select PB8) and BK4815 (select PB13): SCL PA12, SDA PB12
+rfBus: Miscellaneous.PY32_BKBus @ sysbus 0xF0000010
+    SDA -> gpioB@12

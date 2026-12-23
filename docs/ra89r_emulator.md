@@ -1,0 +1,48 @@
+# RA89R emulator (Renode)
+
+`tools/emulator/` runs an unmodified application image on a model of the radio.
+It checks the firmware against **our model**, so nothing seen here counts as
+*verified* (`docs/README.md`).
+
+## Use
+
+Needs Renode (tested: 1.17.1 portable, unpacked under `~/Apps/renode/`; or set
+`RENODE=/path/to/renode`).
+
+```sh
+tools/emulator/run.py firmware/build/Debug/ra89r_fw.bin --eeprom stock_eeprom.bin
+tools/emulator/run.py APP.bin --send i            # type at the console after boot
+tools/emulator/run.py APP.bin --rf-trace rf.txt   # every RF register write
+tools/emulator/run.py APP.bin --pty /tmp/ra89r    # live console until Ctrl-C
+tools/emulator/test_emulator.py                   # self-check
+```
+
+The app is placed at `0x08004000` in an erased flash and started from its vector
+table.  `--eeprom` is read into memory and never written back.  With `--pty`,
+the first `--seconds` run before the PTY appears.
+
+## What is modelled
+
+| part | model |
+|---|---|
+| CPU, NVIC, SysTick, USART1/3 | Renode's own |
+| RCC | every oscillator/PLL ready at once; SWS follows SW |
+| GPIO A-E | mode, ODR/BSRR/BRR, IDR; pins wired to the chip models |
+| ADC1 | calibration bits self-clear |
+| DMA1 | channel 1 only: idle keypad levels and a battery reading |
+| SPI NOR (PY25Q16) | read, program, sector erase, ids; never busy |
+| BK4829 / BK4815 | register files: read back the last write, 0 until then |
+| TIM1/4/7, DAC, SYSCFG, FLASH regs | storage only (no PWM, tone or backlight) |
+
+Not modelled: the LCD, keys, BK1080, Bluetooth module, internal flash
+programming, and anything RF or analog.  RSSI and squelch registers read 0
+unless set with `sysbus.rfBus SetRegister 4829 0x67 <value>` in the monitor.
+
+## State
+
+2026-12-23: milestone 1.  `ra89r_fw` (`develop` at `bdddbe8`) boots to
+`boot complete`, loads the codeplug, answers console commands and passes its own
+flash write test.  The bootloader and the stock firmware have not been tried.
+
+The `d` console command dumps the bring-up screen buffer, not the K1 GUI's, so
+it prints a blank screen; seeing the GUI needs the LCD model.

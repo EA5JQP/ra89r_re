@@ -1,0 +1,9 @@
+# Boot an application image linked at 0x08004000.  run.py sets $image (a whole
+# 384K flash image) and $uartlog.
+include $ORIGIN/ra89r_peripherals.cs
+mach create "ra89r"
+machine LoadPlatformDescription $ORIGIN/ra89r.repl
+sysbus LoadBinary $image 0x08000000
+cpu VectorTableOffset 0x08004000
+cpu PerformanceInMips 48
+usart1 CreateFileBackend $uartlog true
