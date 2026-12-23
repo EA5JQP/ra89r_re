@@ -46,6 +46,28 @@ page (main thread)          Web Worker
 - **Files:** the user picks the firmware and flash image in the page; they stay
   in the browser.  Flash writes go to browser storage.
 
+## Command-line interface (required)
+
+The emulator must be callable from a shell, not only clicked.  One core and one
+command set, with two front ends:
+
+```
+emu CLI (native build, no browser) ----\
+                                        >-- commands --> core
+browser page <-- WebSocket -- local bridge <-- emu CLI
+```
+
+- **Headless:** everything `run.py` does today -- boot an image and flash file,
+  send console characters, press keys, set a signal, print or save the screen,
+  log RF writes, exit non-zero on failure.  This is what tests and CI use.
+- **Live page:** the same commands against a radio open in the browser.  A page
+  cannot accept connections, so a small local bridge (`emu serve`) serves it
+  and relays; without the bridge the page still works on its own.
+- **Serial:** the console is exposed as a TCP port and, on Linux, a PTY, so
+  `ra89r_flash.py`-style tools, CHIRP and the CAT scripts can talk to it.
+- Commands are text lines (`key MENU`, `signal 144.975 -70`, `screen`,
+  `run 2.0`), so any language can drive it.
+
 ## CPU core: decide by trial (step 1)
 
 | candidate | for | against (from their READMEs, not tried) |
@@ -59,6 +81,70 @@ both, log the register state per instruction (or per exception) and stop at the
 first difference.  A candidate is accepted when both firmwares match to the
 main screen and it reaches the speed target.  If neither does, write our own
 core against the same harness.
+
+### Step 1 results (2026-12-23)
+
+Measured on an i7-8565U, `ra89r_fw`, both cores with the same stand-in
+peripherals (register storage plus a few ready bits).  A real PY32F403 at
+48 MHz runs very roughly 35-45 million instructions per second (estimate).
+
+| | `cortex-emu` (C, native `gcc -O3`) | `STM32-emulator` (Rust, WASM in Node 24) |
+|---|---|---|
+| boots to the main loop, no faults | yes | yes |
+| main loop, radio time / real time | 0.41 | about 4 (skips sleep) |
+| busy loop, million instructions/s | 24 | 9 |
+| what it needed | nothing | a patch for external peripherals; `enable_irqs`, `tb` |
+
+- cortex-emu steps through sleep one cycle at a time and would be slower again
+  as WASM.
+- The Rust core's block translator barely engaged on the test loop (13 hits),
+  with or without a peripheral write; why is not known.
+- **Neither meets the speed target when the firmware is busy.**  The Rust core
+  is usable for `ra89r_fw` only because that sleeps most of the time.
+- **Not done:** the lockstep comparison with Renode, so neither core's accuracy
+  is established; the stock firmware was not tried.
+- Toolchain installed for the trial: Rust 1.100.1 in `~/Apps/rust` (with
+  `RUSTUP_HOME`/`CARGO_HOME` set there; no shell profile changed).
+
+### Follow-up: the Rust core's block translator (2026-12-23)
+
+One focused attempt to make it help; it did not.  Test loops of 6-10
+instructions, in Node, per `tbDiag()`:
+
+- Default: the driver rejects blocks averaging under 600 instructions per run
+  (`tbMinRun`), so almost all time stays in the interpreter (about 9 million/s).
+- `tbMinRun: 0`: about 0.3-0.4 million/s.  Each block entry returns to
+  JavaScript after about one loop pass and costs roughly 10 us.
+- `flat: true` (its whole-loop mode): the same 0.2-0.3 million/s on the test
+  loops; the firmware's main loop was unchanged.
+- Branch-free, `cbz` and counted `bne` loop forms behaved alike.
+
+Why the blocks do not chain was not found.  The author's game demo, where 65-72
+million/s is reported, was not reproduced or tried.  Do not count on this core
+for busy code.
+
+### Speed prototype of our own core (2026-12-23): passes
+
+`tools/webemu/proto/`: a Thumb-2 interpreter in Rust (about 600 lines, decoded
+instruction cache), calling six real functions of `ra89r_fw` (screen blit, bus
+read and write, text, line drawing, `sprintf`).  Registers r0, all of RAM and
+every peripheral write matched `cortex-emu` after each of 18 calls.  Million
+instructions per second, i7-8565U, machine otherwise quiet; gate 45:
+
+| build | range over the six functions |
+|---|---|
+| native | 91-109 |
+| WASM, Node 24 | 83-102 |
+| WASM, headless Firefox 160 | 41-62 on the first pass, 55-69 after |
+
+Rerun with `bench-node.mjs APP.bin` / `bench-browser.py APP.bin`; the function
+addresses in `src/work.rs` belong to the build of 2026-12-23.
+
+What it leaves out: interrupts and exceptions, SysTick, FPU, the rest of the
+instruction set, real peripheral models (the blit writes a peripheral every
+5-6 instructions, so their cost counts) and the stock firmware.  Firefox has
+the least margin.  **Decision: build our own core**, keeping this gate on each
+step.
 
 ## Steps, each with its gate
 
