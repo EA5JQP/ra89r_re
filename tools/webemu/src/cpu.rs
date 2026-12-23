@@ -1,5 +1,8 @@
 //! Cortex-M4 core: a decoded-instruction cache, exceptions, SysTick and
-//! sleep.  One instruction is one cycle of 48 MHz.
+//! sleep.  Time is counted in cycles of 48 MHz, with the Cortex-M4's usual
+//! costs, taking the low end where the manual gives a range: 1 for most
+//! instructions, 2 for a load or a taken branch, 1+N for N registers, 6 for a
+//! divide.  An estimate -- nothing here was timed on the radio.
 
 use crate::decode::{decode16, decode32, Insn, Op, EMPTY};
 use crate::periph::{Mem, Periph, NEVER};
@@ -24,6 +27,8 @@ pub struct Cpu {
     pub io: Periph,
     /// Cycles since reset.
     pub now: u64,
+    /// Instructions executed since reset.
+    pub executed: u64,
     /// The part of them spent asleep, which costs nothing to emulate.
     pub slept: u64,
     /// Makes WFI do nothing, to measure speed with the CPU always busy.
@@ -58,7 +63,7 @@ impl Cpu {
             cache: vec![EMPTY; FLASH_LEN / 2],
             mem: Mem { flash: vec![0xFF; FLASH_LEN], ram: vec![0; RAM_LEN] },
             io: Periph::new(),
-            now: 0, slept: 0, never_sleep: false, stop_at: 0, other_sp: 0, control: 0, s: [0; 32], fpscr: 0, fpca: false, primask: false, basepri: 0, faultmask: false,
+            now: 0, executed: 0, slept: 0, never_sleep: false, stop_at: 0, other_sp: 0, control: 0, s: [0; 32], fpscr: 0, fpca: false, primask: false, basepri: 0, faultmask: false,
             handler: 0, stack: Vec::new(), sleeping: false, scs: vec![0; 0x1000 / 4], enabled: 0,
             pending: 0, lines_seen: 0, system_pending: 0, systick_at: NEVER, fault: None,
         }
@@ -465,8 +470,15 @@ impl Cpu {
         if target >= 0xFFFF_FF00 && self.handler != 0 {
             self.exception_return(target);
         } else {
-            self.r[15] = target & !1;
+            self.jump(target);
         }
+    }
+
+    /// A taken branch refills the pipeline.
+    #[inline(always)]
+    fn jump(&mut self, target: u32) {
+        self.r[15] = target & !1;
+        self.now += 1;
     }
 
     fn decode_at(&self, pc: u32, in_it: bool) -> Insn {
@@ -527,6 +539,7 @@ impl Cpu {
                 i = self.decode(pc);
             }
             self.now += 1;
+            self.executed += 1;
             let next = pc.wrapping_add(i.len as u32);
             self.r[15] = next;
             if i.cond != 14 && !self.passes(i.cond) {
@@ -629,12 +642,14 @@ impl Cpu {
                     self.r[lo] = p as u32;
                     self.r[hi] = (p >> 32) as u32;
                 }
-                Op::Udiv => self.r[rd] = self.r[rn].checked_div(self.r[rm]).unwrap_or(0),
+                Op::Udiv => { self.now += 5; self.r[rd] = self.r[rn].checked_div(self.r[rm]).unwrap_or(0) }
                 Op::Sdiv => {
+                    self.now += 5;
                     let d = self.r[rm] as i32;
                     self.r[rd] = if d == 0 { 0 } else { (self.r[rn] as i32).wrapping_div(d) as u32 };
                 }
                 Op::LdrLit => {
+                    self.now += 1;
                     let v = self.read(i.imm, i.size);
                     let v = self.extend(v, i);
                     put!(v)
@@ -649,6 +664,7 @@ impl Cpu {
                         if i.wback { self.r[rn] = moved; }
                         self.write(at, i.size, v);
                     } else {
+                        self.now += 1;
                         let v = self.read(at, i.size);
                         let v = self.extend(v, i);
                         if i.wback { self.r[rn] = moved; }
@@ -661,6 +677,7 @@ impl Cpu {
                     self.r[i.ra as usize] = 0;
                 }
                 Op::Ldrd | Op::Strd => {
+                    self.now += 2;
                     let base = if rn == 15 { (pc + 4) & !3 } else { self.r[rn] };
                     let moved = if i.add { base.wrapping_add(i.imm) } else { base.wrapping_sub(i.imm) };
                     let at = if i.index { moved } else { base };
@@ -680,6 +697,7 @@ impl Cpu {
                 }
                 Op::Ldm | Op::Stm => {
                     let n = (i.imm & 0xFFFF).count_ones() * 4;
+                    self.now += n as u64 / 4;
                     let base = self.r[rn];
                     let mut at = if i.add { base } else { base.wrapping_sub(n) };
                     let after = if i.add { base.wrapping_add(n) } else { base.wrapping_sub(n) };
@@ -708,14 +726,15 @@ impl Cpu {
                     } else {
                         self.read(base.wrapping_add(self.r[rm] * 2), 2)
                     };
-                    self.r[15] = pc + 4 + half * 2;
+                    self.now += 1;
+                    self.jump(pc + 4 + half * 2);
                 }
-                Op::B => self.r[15] = i.imm,
-                Op::Bl => { self.r[14] = next | 1; self.r[15] = i.imm; }
+                Op::B => self.jump(i.imm),
+                Op::Bl => { self.r[14] = next | 1; self.jump(i.imm); }
                 Op::Bx => { let t = reg!(rm); self.branch(t) }
-                Op::Blx => { let t = self.r[rm]; self.r[14] = next | 1; self.r[15] = t & !1; }
-                Op::Cbz => if self.r[rn] == 0 { self.r[15] = i.imm },
-                Op::Cbnz => if self.r[rn] != 0 { self.r[15] = i.imm },
+                Op::Blx => { let t = self.r[rm]; self.r[14] = next | 1; self.jump(t); }
+                Op::Cbz => if self.r[rn] == 0 { self.jump(i.imm) },
+                Op::Cbnz => if self.r[rn] != 0 { self.jump(i.imm) },
                 Op::Nop => {}
                 Op::Wfi => if !self.never_sleep { self.sleeping = true; self.stop_at = 0; },
                 Op::Svc => { self.system_pending |= 1 << 11; self.stop_at = 0; }

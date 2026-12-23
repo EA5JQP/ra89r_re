@@ -65,7 +65,7 @@ target/release/ra89r-emu APP.bin --eeprom ../../stock_eeprom.bin \
 
 Commands come from `-c` (separated by `;`) or from standard input, one per line:
 `run`, `send`, `key`, `tap`, `down`/`up`, `signal`, `screen`, `png`, `uart`,
-`reg`, `serial`, `speed`, `quit`; `--help` describes them.  The console output
+`reg`, `serial`, `serve`, `speed`, `quit`; `--help` describes them.  The console output
 not asked for with `uart` is printed at the end.  `--bootloader bootloader.bin`
 starts from reset, `--rf-trace FILE` logs the RF writes, and the flash image is
 never written back.  Failures (an unsupported instruction, a bad command) exit
@@ -79,8 +79,43 @@ itself.
 boots too (single-precision FPU, without the fixed-point conversions); it never
 sleeps, so it runs close to real time rather than many times faster.  Everything
 below on what is modelled holds for both, except
-that the CPU here is ours, one instruction per cycle at 48 MHz, and TIM2/TIM4
-only raise their update interrupt.
+that the CPU here is ours and TIM2/TIM4 only raise their update interrupt.
+
+It counts Cortex-M4 cycles, roughly: 1 per instruction, 2 for a load or a taken
+branch, 1+N for N registers, 6 for a divide (Renode: 1 per instruction).  This
+is an estimate, not timed on the radio.
+
+## In a browser
+
+The radio as a web page: the drawing with clickable keys (the same PC keys as
+`gui.py`), the signal, and the console.
+
+```sh
+cd tools/webemu && web/build.sh && cargo build --release
+target/release/ra89r-emu APP.bin --eeprom ../../stock_eeprom.bin -c "serve 8000"
+# open http://127.0.0.1:8000/
+```
+
+`serve` loads those images into the page and relays commands to it, so scripts
+can drive the radio that is on screen; the answer is what the command printed:
+
+```sh
+curl -d 'key MENU DOWN' http://127.0.0.1:8000/cmd
+curl -d 'screen' http://127.0.0.1:8000/cmd
+```
+
+The commands are the ones above except `png`, `serial`, `speed` and `quit`;
+`speed` answers with the last second's, `face` returns a picture of the page's
+radio as a data URL, and `click X Y` presses the drawing there.  One page at a
+time.  `serve` listens on 127.0.0.1 only and refuses other web sites' requests;
+any local program can use it.
+
+Without `serve`, `web/` (after `web/build.sh`) is a static site: put it on any
+web server and choose the images in the page.  They stay in the browser.  The
+flash image is not saved.
+
+`./web_test.py` checks the page in headless Firefox; `--stock` with the stock
+image.  Chrome, Windows and phones have not been tried.
 
 ### One difference from Renode: what the stock writes to BK4815 `0x0B`
 

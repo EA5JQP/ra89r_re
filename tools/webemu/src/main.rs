@@ -9,25 +9,19 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 mod serial;
+mod web;
 
+use ra89remu::commands;
 use ra89remu::cpu::Cpu;
-use ra89remu::devices::{is_key, EEPROM_LEN, FRAME_LEN};
+use ra89remu::devices::{EEPROM_LEN, FRAME_LEN};
 use ra89remu::periph::CYCLES_PER_US;
 
-const HELP: &str = "run SECONDS            advance the radio's time
-send TEXT              type TEXT on the console, 0.1 s a character
-key NAME...            press keys in turn, running as long as it takes
-tap NAME...            only queue the presses; they happen during the next run
-down NAME / up NAME    hold or release a key
-signal MHZ DBM [TONE]  put a signal on the air (ctcss:88.5, dcs:023N)
-signal off
-screen                 print the display
-png FILE               save the display
-uart                   print the console output not yet printed
-reg CHIP REGISTER      a transceiver register, e.g. reg 4829 0x47
+const HOST_HELP: &str = "png FILE               save the display
 serial tcp PORT [S]    run in real time with the console on a TCP port
 serial pty PATH [S]    or on a PTY linked at PATH (Linux); for S seconds or
                        until interrupted
+serve PORT [S]         open the radio in a browser, and take these commands
+                       from POST /cmd while it runs there
 speed                  how fast it has run so far
 quit";
 
@@ -36,32 +30,30 @@ struct Session {
     printed: usize,
     wall: f64,
     trace: Option<std::fs::File>,
+    /// The files loaded, for the web page to load the same.
+    images: web::Images,
 }
 
 impl Session {
-    fn run(&mut self, seconds: f64) -> Result<(), String> {
-        let started = Instant::now();
-        let end = self.cpu.now + (seconds * 1e6) as u64 * CYCLES_PER_US;
-        // in slices, so that the trace reaches its file as the radio runs
-        while self.cpu.now < end && self.cpu.fault.is_none() {
-            self.cpu.run(end.min(self.cpu.now + 100_000 * CYCLES_PER_US));
-            if let (Some(file), Some(text)) = (&mut self.trace, &mut self.cpu.io.rf.trace) {
-                file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-                text.clear();
-            }
+    fn flush_trace(&mut self) -> Result<(), String> {
+        if let (Some(file), Some(text)) = (&mut self.trace, &mut self.cpu.io.rf.trace) {
+            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            text.clear();
         }
-        self.wall += started.elapsed().as_secs_f64();
-        match &self.cpu.fault {
-            Some(f) => Err(f.clone()),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
-    fn uart(&mut self) {
+    fn print(&mut self, bytes: &[u8]) {
         let out = std::io::stdout();
         let mut out = out.lock();
-        let _ = out.write_all(&self.cpu.io.console[self.printed..]);
+        let _ = out.write_all(bytes);
         let _ = out.flush();
+    }
+
+    /// What has not been shown of the console.
+    fn rest_of_console(&mut self) {
+        let rest = self.cpu.io.console[self.printed..].to_vec();
+        self.print(&rest);
         self.printed = self.cpu.io.console.len();
     }
 
@@ -102,63 +94,31 @@ impl Session {
 
     /// Returns false to stop.
     fn command(&mut self, line: &str) -> Result<bool, String> {
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let handled = commands::command(&mut self.cpu, &mut self.printed, line, &mut out);
+        self.wall += started.elapsed().as_secs_f64();
+        self.print(&out);
+        self.flush_trace()?;
+        if !handled? {
+            self.host_command(line)?;
+        }
+        Ok(line.trim() != "quit")
+    }
+
+    fn host_command(&mut self, line: &str) -> Result<(), String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let bad = || format!("bad command: {line}");
-        let number = |w: &str| w.parse::<f64>().map_err(|_| bad());
+        let seconds = |w: Option<&&str>| match w {
+            Some(s) => s.parse::<f64>().map_err(|_| bad()),
+            None => Ok(f64::INFINITY),
+        };
         match words.as_slice() {
-            [] => {}
-            ["quit"] => return Ok(false),
-            ["help"] => println!("{HELP}"),
-            ["run", s] => self.run(number(s)?)?,
-            ["send", ..] => {
-                let text = line.trim_start().strip_prefix("send").unwrap().trim_start_matches(' ');
-                for byte in text.bytes() {
-                    self.cpu.io.receive(0, byte);
-                    self.run(0.1)?;
-                }
-            }
-            ["key", names @ ..] if !names.is_empty() => {
-                for name in names {
-                    if !is_key(name) {
-                        return Err(format!("unknown key {name}"));
-                    }
-                    self.cpu.io.panel.queue(true, name);
-                    self.cpu.io.panel.queue(false, name);
-                }
-                while self.cpu.io.panel.keys_pending() {
-                    self.run(0.02)?;
-                }
-                self.run(0.2)?;
-            }
-            ["tap", names @ ..] => {
-                for name in names {
-                    if !is_key(name) {
-                        return Err(format!("unknown key {name}"));
-                    }
-                    self.cpu.io.panel.queue(true, name);
-                    self.cpu.io.panel.queue(false, name);
-                }
-            }
-            [way @ ("down" | "up"), name] if is_key(name) => {
-                self.cpu.io.panel.queue(*way == "down", name);
-                self.run(0.05)?;
-            }
-            ["signal", "off"] => self.cpu.io.rf.no_signal(),
-            ["signal", mhz, dbm, rest @ ..] => {
-                let tone = rest.first().copied().unwrap_or("none");
-                self.cpu.io.rf.set_signal(number(mhz)?, number(dbm)? as i32, tone)?;
-            }
-            ["screen"] => println!("{}", ascii_art(&self.cpu.io.panel.frame())),
+            ["quit"] => {}
+            ["help"] => println!("{}\n{HOST_HELP}", commands::HELP),
             ["png", file] => std::fs::write(file, png(&self.cpu.io.panel.frame(), 4)).map_err(|e| e.to_string())?,
-            ["uart"] => self.uart(),
-            ["reg", chip, register] => {
-                let chip = match *chip { "4829" => 0, "4815" => 1, _ => return Err(bad()) };
-                let digits = register.trim_start_matches("0x");
-                let register = usize::from_str_radix(digits, if digits.len() < register.len() { 16 } else { 10 }).map_err(|_| bad())?;
-                println!("0x{:04X}", self.cpu.io.rf.get(chip, register & 0x7F));
-            }
             ["serial", kind, at, rest @ ..] => {
-                let seconds = match rest.first() { Some(s) => number(s)?, None => f64::INFINITY };
+                let seconds = seconds(rest.first())?;
                 match *kind {
                     "tcp" => {
                         let mut port = serial::Tcp::open(at.parse().map_err(|_| bad())?).map_err(|e| e.to_string())?;
@@ -172,31 +132,17 @@ impl Session {
                     _ => return Err(bad()),
                 }
             }
+            ["serve", port, rest @ ..] => {
+                let port = port.parse().map_err(|_| bad())?;
+                web::serve(port, &self.images, seconds(rest.first())?).map_err(|e| e.to_string())?;
+            }
             ["speed"] => println!("{:.2} x real time; {:.0} million instructions/s",
                                   self.cpu.now as f64 / CYCLES_PER_US as f64 / 1e6 / self.wall,
-                                  (self.cpu.now - self.cpu.slept) as f64 / 1e6 / self.wall),
+                                  self.cpu.executed as f64 / 1e6 / self.wall),
             _ => return Err(bad()),
         }
-        Ok(true)
+        Ok(())
     }
-}
-
-/// Two pixel rows per text line, as tools/emulator/panel.py draws it.
-fn ascii_art(frame: &[u8; FRAME_LEN]) -> String {
-    let lit = |x: usize, y: usize| frame[(y / 8) * 128 + x] >> (y % 8) & 1 != 0;
-    let edge = format!("+{}+", "-".repeat(128));
-    let mut out = vec![edge.clone()];
-    for y in (0..64).step_by(2) {
-        let row: String = (0..128).map(|x| match (lit(x, y), lit(x, y + 1)) {
-            (false, false) => ' ',
-            (true, false) => '\u{2580}',
-            (false, true) => '\u{2584}',
-            (true, true) => '\u{2588}',
-        }).collect();
-        out.push(format!("|{row}|"));
-    }
-    out.push(edge);
-    out.join("\n")
 }
 
 /// The display as a PNG, stored (uncompressed) so that no library is needed.
@@ -262,20 +208,29 @@ fn start() -> Result<(), String> {
             "--rf-trace" => trace = Some(value()?),
             "-c" => commands = Some(value()?),
             "-h" | "--help" => {
-                println!("ra89r-emu APP.bin [--bootloader IMAGE] [--eeprom IMAGE] [--rf-trace FILE] [-c \"COMMAND; ...\"]\n\n{HELP}");
+                println!("ra89r-emu APP.bin [--bootloader IMAGE] [--eeprom IMAGE] [--rf-trace FILE] [-c \"COMMAND; ...\"]\n\n{}\n{HOST_HELP}", commands::HELP);
                 return Ok(());
             }
             _ if app.is_none() && !a.starts_with('-') => app = Some(a),
             _ => return Err(format!("unknown argument {a}")),
         }
     }
+    // without an image there is only the page to serve: the user loads one there
+    if app.is_none() {
+        let words: Vec<&str> = commands.as_deref().unwrap_or("").split_whitespace().collect();
+        if let ["serve", port] = words.as_slice() {
+            let port = port.parse().map_err(|_| "bad port")?;
+            return web::serve(port, &web::Images::default(), f64::INFINITY).map_err(|e| e.to_string());
+        }
+    }
     let app = app.ok_or("no firmware image given")?;
     let read = |p: &str| std::fs::read(p).map_err(|e| format!("{p}: {e}"));
     let mut cpu = Cpu::new();
     let bootloader = bootloader.map(|p| read(&p)).transpose()?;
-    cpu.boot(&read(&app)?, bootloader.as_deref())?;
-    if let Some(p) = eeprom {
-        let data = read(&p)?;
+    let app = read(&app)?;
+    cpu.boot(&app, bootloader.as_deref())?;
+    let eeprom = eeprom.map(|p| read(&p)).transpose()?;
+    if let Some(data) = &eeprom {
         let n = data.len().min(EEPROM_LEN);
         cpu.io.flash.memory[..n].copy_from_slice(&data[..n]); // never written back
     }
@@ -286,7 +241,8 @@ fn start() -> Result<(), String> {
         }
         None => None,
     };
-    let mut session = Session { cpu, printed: 0, wall: 1e-9, trace };
+    let images = web::Images { app: Some(app), eeprom, bootloader };
+    let mut session = Session { cpu, printed: 0, wall: 1e-9, trace, images };
     let result = (|| {
         if let Some(text) = commands {
             for line in text.split(';') {
@@ -303,7 +259,7 @@ fn start() -> Result<(), String> {
         }
         Ok(())
     })();
-    session.uart(); // whatever was not asked for
+    session.rest_of_console(); // whatever was not asked for
     result
 }
 

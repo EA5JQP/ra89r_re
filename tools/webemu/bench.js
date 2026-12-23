@@ -18,7 +18,7 @@ export async function bench(wasm, app, eeprom) {
         }
         const wall = (performance.now() - t0) / 1000, radio = slices * 0.02;
         lines.push(`${name}: ${(radio / wall).toFixed(1)} x real time, ${(instructions / wall / 1e6).toFixed(0)} M instructions/s, ` +
-            `CPU busy ${(100 * instructions / (radio * 48e6)).toFixed(0)}%`);
+            `${(instructions / radio / 1e6).toFixed(0)} M per radio second`);
     }
     measure('boot', 200);
     measure('main screen', 1500);

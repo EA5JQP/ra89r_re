@@ -182,6 +182,22 @@ Firefox 160 42-62 (0.9-1.3 x), native 78.  Firefox on this machine has no
 margin, and a slower computer or a phone would run the stock slow.  No
 optimisation has been tried.
 
+### Step 4 results (2026-12-23): passes in Firefox
+
+`tools/webemu/web/`: the WASM build in a worker, the radio drawn on a canvas,
+keys, signal, console; `ra89r-emu ... -c "serve PORT"` serves it and relays
+commands (long polling rather than a WebSocket).
+
+Speed came from counting Cortex-M4 cycles instead of one per instruction
+(`src/cpu.rs`): the stock now does 23-24 million instructions per radio second
+instead of 48, which is also nearer the chip.  Unpaced, the stock then ran at
+about 2 x real time in Node 24 and 1.7-1.9 x in headless Firefox 160 (machine
+load 3-6).  In the page both firmwares hold 1.00 x (`web_test.py`).  Renode's
+screens still match; the number of periodic RF writes now differs.
+
+Not tried: Chrome, a phone, a desktop Firefox window.  Left for step 5: the
+Retevis badge on the drawing.
+
 ## Steps, each with its gate
 
 1. **Spike.**  Load flash, run each candidate with stub peripherals.

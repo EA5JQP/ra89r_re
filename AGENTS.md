@@ -53,7 +53,8 @@ port of the F4HWN UV-K1/K5V3 application that boots into the K1 GUI on the radio
   trace), `test_emulator.py` checks it.  Needs Renode.  See `docs/ra89r_emulator.md`.
 - `tools/webemu/` — the same models on our own CPU core, in Rust (native and
   WebAssembly): `ra89r-emu` runs `ra89r_fw` from the command line, `test.py`
-  checks it, the stock included.  A model changed in one emulator needs the same
+  checks it, the stock included.  `web/` is the radio
+  in a browser (`serve`, `web_test.py`).  A model changed in one emulator needs the same
   change in the other.
 - `tools/BUILDING.md` — building the firmware and host tools. `tools/FLASHING.md`
   — the concrete flash procedure: hardware, entering update mode, the probe/flash
