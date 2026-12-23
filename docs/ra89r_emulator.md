@@ -114,6 +114,13 @@ Without `serve`, `web/` (after `web/build.sh`) is a static site: put it on any
 web server and choose the images in the page.  They stay in the browser.  The
 flash image is not saved.
 
+The public copy is at <https://ea5jqp.github.io/ra89r_re/>, on the `gh-pages`
+branch.  It starts `ra89r_fw` with an empty flash chip and types 145.500 and
+433.500 into the two VFOs.  To update it, build the firmware, run
+`tools/webemu/web/publish.sh OUT firmware/build/Debug/ra89r_fw.bin` and push
+`OUT` to that branch.  The stock firmware, the bootloader and flash dumps are
+never part of it, and the drawing carries no maker's badge.
+
 `./web_test.py` checks the page in headless Firefox; `--stock` with the stock
 image.  Chrome, Windows and phones have not been tried.
 

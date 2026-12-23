@@ -16,7 +16,7 @@ async function load({ app, eeprom, bootloader }) {
     bytes(x.app_ptr(), app.length).set(app);
     if (bootloader) bytes(x.bootloader_ptr(), bootloader.length).set(bootloader);
     if (eeprom) bytes(x.eeprom_ptr(), eeprom.length).set(eeprom.subarray(0, 0x200000));
-    if (x.load(app.length, bootloader?.length ?? 0)) throw new Error('the firmware image does not fit');
+    if (x.load(app.length, bootloader?.length ?? 0, Math.min(eeprom?.length ?? 0, 0x200000))) throw new Error('the firmware image does not fit');
     due = performance.now();
     meter = { wall: due, radio: 0 };
     running = true;
@@ -72,7 +72,11 @@ function command(line) {
     return { failed, text };
 }
 
-onmessage = async ({ data }) => {
+// one message at a time: a command must not overtake the load before it
+let turn = Promise.resolve();
+onmessage = ({ data }) => { turn = turn.then(() => handle(data)); };
+
+async function handle(data) {
     try {
         if (data.type === 'load') await load(data);
         else if (!x) { if (data.type === 'command') postMessage({ type: 'reply', id: data.id, failed: true, text: 'no firmware loaded' }); }
@@ -83,4 +87,4 @@ onmessage = async ({ data }) => {
         running = false;
         postMessage({ type: 'error', text: String(e.message ?? e) });
     }
-};
+}

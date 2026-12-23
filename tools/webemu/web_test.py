@@ -68,6 +68,15 @@ def main():
             cmd("signal 144.975 -70")
             time.sleep(1)
             checks.append(("signal opens audio", cmd("reg 4815 0x49")[1].strip() == "0x1A02"))
+            # hold * (long press: scan) against a short press of it
+            cmd("click 224 1428 0.1")
+            time.sleep(1)
+            short = screen()
+            cmd("key STAR EXIT")
+            cmd("click 224 1428 2")
+            time.sleep(1)
+            checks.append(("long press by holding", screen() != short))
+            cmd("key EXIT EXIT")
             checks.append(("bad command refused", cmd("nonsense")[0] == 400))
             checks.append(("other sites refused", cmd("screen", {"Origin": "http://example.com"})[0] == 403))
             time.sleep(5)      # by itself, with no commands in the way

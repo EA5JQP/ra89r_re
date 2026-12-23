@@ -198,6 +198,12 @@ screens still match; the number of periodic RF writes now differs.
 Not tried: Chrome, a phone, a desktop Firefox window.  Left for step 5: the
 Retevis badge on the drawing.
 
+### Step 5 (2026-12-23): published
+
+GitHub Pages from the `gh-pages` branch (`web/publish.sh`): neutral label,
+`ra89r_fw` bundled, empty flash; visitors load anything else themselves.  The
+firmware in it is the 2026-12-23 build of `develop` at `bdddbe8`.
+
 ## Steps, each with its gate
 
 1. **Spike.**  Load flash, run each candidate with stub peripherals.

@@ -146,6 +146,7 @@ impl Server {
         let (kind, data): (&str, std::io::Result<Vec<u8>>) = match path {
             "/" | "/index.html" => ("text/html; charset=utf-8", std::fs::read(self.web.join("index.html"))),
             "/main.js" | "/worker.js" | "/face.js" => ("text/javascript", std::fs::read(self.web.join(&path[1..]))),
+            "/style.css" => ("text/css", std::fs::read(self.web.join("style.css"))),
             "/ra89remu.wasm" => ("application/wasm", std::fs::read(&self.wasm)),
             "/app.bin" => ("application/octet-stream", image(&self.images.app)),
             "/eeprom.bin" => ("application/octet-stream", image(&self.images.eeprom)),

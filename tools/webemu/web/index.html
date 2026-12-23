@@ -1,38 +1,72 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RA89R emulator</title>
-<style>
-  body { margin: 0; padding: 8px; font: 14px sans-serif; background: #1d1e20; color: #ddd;
-         display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; }
-  canvas { height: min(900px, calc(100vh - 16px)); max-width: 100%; object-fit: contain; touch-action: none;
-           user-select: none; -webkit-user-select: none; }
-  aside { width: min(420px, 100%); display: flex; flex-direction: column; gap: 10px; }
-  fieldset { border: 1px solid #444; border-radius: 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  input { background: #111; color: #ddd; border: 1px solid #555; border-radius: 4px; padding: 3px 5px; }
-  input[type=text] { width: 8em; }
-  pre { flex: 1; min-height: 12em; max-height: 45vh; margin: 0; overflow: auto; background: #111; padding: 6px;
-        font-size: 11px; white-space: pre-wrap; word-break: break-all; }
-  #status { min-height: 1.3em; color: #f0b040; }
-</style>
-<canvas id="radio" width="710" height="1545"></canvas>
-<aside>
-  <fieldset id="files">
-    <legend>Images (they stay in this browser)</legend>
-    <label>firmware <input type="file" id="app"></label>
-    <label>flash <input type="file" id="eeprom"></label>
-    <label>bootloader <input type="file" id="bootloader"></label>
-    <button id="start">Start</button>
-  </fieldset>
-  <fieldset>
-    <legend>Signal on the air</legend>
-    <label><input type="checkbox" id="on-air"> on</label>
-    <input type="text" id="mhz" value="144.975"> MHz
-    <input type="number" id="dbm" value="-80" min="-130" max="0" style="width:5em"> dBm
-    <input type="text" id="tone" value="none" title="none, ctcss:88.5, dcs:023N or dcs:023I">
-  </fieldset>
-  <div id="status">Choose a firmware image (the raw .bin), then Start.</div>
-  <pre id="console"></pre>
-  <input type="text" id="typed" placeholder="type on the console, Enter sends" style="width:auto">
-</aside>
+<meta name="description" content="The RA89R handheld radio's open firmware, running in your browser.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<header>
+  <div>
+    <h1>RA89R emulator</h1>
+    <p>The radio's firmware running in your browser, on a model of its hardware.</p>
+  </div>
+  <div id="state" class="pill" role="status"><i></i><span>Not running</span></div>
+</header>
+<main>
+  <div class="stage"><canvas id="radio" aria-label="The radio: click or hold its keys"></canvas></div>
+  <aside>
+    <section>
+      <h2>Firmware</h2>
+      <p id="running-image" class="hint">Nothing loaded.</p>
+      <div class="row">
+        <button id="demo" class="primary" hidden>Restart open firmware</button>
+      </div>
+      <details id="own">
+        <summary>Load your own images</summary>
+        <label class="file"><span>Firmware <small>raw .bin, linked at 0x08004000</small></span><input type="file" id="app"></label>
+        <label class="file"><span>Flash chip <small>optional, 2 MB dump</small></span><input type="file" id="eeprom"></label>
+        <label class="file"><span>Bootloader <small>optional</small></span><input type="file" id="bootloader"></label>
+        <div class="row"><button id="start" class="primary">Start</button><small>Files stay in this browser.</small></div>
+      </details>
+    </section>
+    <section>
+      <h2>Signal generator <label class="switch"><input type="checkbox" id="on-air"><span></span><em>On air</em></label></h2>
+      <div class="grid">
+        <label>Frequency<span class="unit"><input type="text" id="mhz" value="144.975" inputmode="decimal">MHz</span></label>
+        <label>Sub-tone<select id="tone-kind">
+          <option value="none">None</option><option value="ctcss">CTCSS (Hz)</option>
+          <option value="dcs">DCS</option><option value="dcsi">DCS inverted</option>
+        </select></label>
+        <label class="wide">Level <output id="dbm-shown">-80 dBm</output><input type="range" id="dbm" value="-80" min="-130" max="-20"></label>
+        <label id="tone-label" hidden>Tone or code<input type="text" id="tone" value="88.5"></label>
+      </div>
+    </section>
+    <section class="grow">
+      <h2>Serial console <button id="clear" class="quiet">Clear</button></h2>
+      <pre id="console" tabindex="0"></pre>
+      <input type="text" id="typed" placeholder="Type a command and press Enter (h for help)" autocomplete="off">
+    </section>
+    <section>
+      <details>
+        <summary>Keys and controls</summary>
+        <p class="hint">Click a key on the radio; hold the button for a long press.</p>
+        <dl>
+          <dt><kbd>0</kbd>–<kbd>9</kbd></dt><dd>number keys</dd>
+          <dt><kbd>Enter</kbd></dt><dd>F (menu)</dd>
+          <dt><kbd>Esc</kbd></dt><dd>A/B (exit)</dd>
+          <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>up, down</dd>
+          <dt><kbd>*</kbd> <kbd>#</kbd></dt><dd>* and #</dd>
+          <dt><kbd>Space</kbd></dt><dd>PTT</dd>
+          <dt><kbd>F1</kbd> <kbd>F2</kbd></dt><dd>side keys</dd>
+        </dl>
+      </details>
+    </section>
+  </aside>
+</main>
+<footer>
+  A simulation, not the radio: nothing seen here is verified on hardware. There is no audio and no RF.
+  <a href="https://github.com/EA5JQP/ra89r_re/tree/emulator/tools/webemu">Source</a> · <a href="LICENSE">License</a> · <a href="NOTICE">Notices</a>
+</footer>
 <script type="module" src="main.js"></script>
+</html>

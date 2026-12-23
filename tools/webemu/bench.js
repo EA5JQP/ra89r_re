@@ -6,7 +6,7 @@ export async function bench(wasm, app, eeprom) {
     const x = instance.exports;
     new Uint8Array(x.memory.buffer, x.app_ptr(), app.length).set(app);
     new Uint8Array(x.memory.buffer, x.eeprom_ptr(), eeprom.length).set(eeprom);
-    if (x.load(app.length)) throw new Error('load failed');
+    if (x.load(app.length, 0, eeprom.length)) throw new Error('load failed');
     const lines = [];
     function measure(name, slices) {
         let instructions = 0;

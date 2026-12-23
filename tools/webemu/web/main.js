@@ -1,4 +1,4 @@
-import { draw, keyAt } from './face.js';
+import { draw, keyAt, WIDTH, HEIGHT } from './face.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('radio'), cr = canvas.getContext('2d');
@@ -13,8 +13,29 @@ const PC_KEYS = {
 };
 for (let d = 0; d < 10; d++) PC_KEYS[d] = String(d);
 
-const redraw = () => draw(cr, frame, held);
-redraw();
+// The canvas has as many pixels as it covers on the display, so it stays sharp.
+function redraw() {
+    cr.setTransform(canvas.width / WIDTH, 0, 0, canvas.height / HEIGHT, 0, 0);
+    draw(cr, frame, held);
+}
+new ResizeObserver(() => {
+    const [fit] = fitted();
+    canvas.width = Math.round(WIDTH * fit * devicePixelRatio);
+    canvas.height = Math.round(HEIGHT * fit * devicePixelRatio);
+    redraw();
+}).observe(canvas);
+
+// how the radio sits in the canvas element: scale and top left, in page pixels
+function fitted() {
+    const r = canvas.getBoundingClientRect();
+    const scale = Math.min(r.width / WIDTH, r.height / HEIGHT) || 1;
+    return [scale, r.left + (r.width - WIDTH * scale) / 2, r.top + (r.height - HEIGHT * scale) / 2];
+}
+
+function status(kind, label) {
+    $('state').className = `pill ${kind}`;
+    $('state').lastElementChild.textContent = label;
+}
 
 function key(name, down) {
     if (down === held.has(name)) return; // keyboard auto-repeat
@@ -24,12 +45,10 @@ function key(name, down) {
 }
 const releaseAll = () => [...held].forEach((name) => key(name, false));
 
-// the key under the pointer: the canvas is scaled to fit, keeping its shape
+// the key under the pointer
 function under(event) {
-    const r = canvas.getBoundingClientRect();
-    const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
-    return keyAt((event.clientX - r.left - (r.width - canvas.width * scale) / 2) / scale,
-        (event.clientY - r.top - (r.height - canvas.height * scale) / 2) / scale);
+    const [scale, left, top] = fitted();
+    return keyAt((event.clientX - left) / scale, (event.clientY - top) / scale);
 }
 let pointed = null;
 canvas.addEventListener('pointerdown', (e) => {
@@ -79,26 +98,36 @@ worker.onmessage = ({ data }) => {
         }
         if (data.speed !== undefined) {
             speed = data.speed;
-            $('status').textContent = data.speed > 0.95 ? '' : `running at ${data.speed.toFixed(2)} x real time`;
+            status(speed > 0.95 ? 'ok' : 'slow', speed > 0.95 ? 'Running in real time' : `Running at ${speed.toFixed(2)}× real time`);
         }
     } else if (data.type === 'reply') {
         waiting.get(data.id)?.(data);
         waiting.delete(data.id);
     } else {
-        $('status').textContent = data.text;
+        status('bad', data.text);
     }
 };
 
 async function signal() {
+    const kind = $('tone-kind').value;
+    $('tone-label').hidden = kind === 'none';
+    $('dbm-shown').textContent = `${$('dbm').value} dBm`;
+    const value = $('tone').value.replace(/\s/g, '');
+    const tone = kind === 'none' ? 'none' : kind === 'ctcss' ? `ctcss:${value}` : `dcs:${value.padStart(3, '0')}${kind === 'dcsi' ? 'I' : 'N'}`;
     const on = $('on-air').checked;
-    const tone = $('tone').value.replace(/\s/g, '') || 'none';
-    const reply = await command(on ? `signal ${$('mhz').value.trim()} ${Math.round(+$('dbm').value)} ${tone}` : 'signal off');
+    const reply = await command(on ? `signal ${$('mhz').value.trim()} ${$('dbm').value} ${tone}` : 'signal off');
     if (reply.failed) {
-        $('status').textContent = reply.text;
+        status('bad', reply.text);
         $('on-air').checked = false;
     }
 }
 for (const id of ['on-air', 'mhz', 'dbm', 'tone']) $(id).addEventListener('change', signal);
+$('dbm').addEventListener('input', () => { $('dbm-shown').textContent = `${$('dbm').value} dBm`; });
+$('tone-kind').addEventListener('change', () => {
+    $('tone').value = $('tone-kind').value === 'ctcss' ? '88.5' : '023';
+    signal();
+});
+$('clear').addEventListener('click', () => { $('console').textContent = ''; });
 
 $('typed').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -107,11 +136,12 @@ $('typed').addEventListener('keydown', (e) => {
     }
 });
 
-function start(images) {
+function start(images, name) {
     releaseAll();
     $('console').textContent = '';
-    $('status').textContent = '';
+    $('running-image').textContent = `Running ${name}.`;
     $('on-air').checked = false;
+    status('', 'Starting');
     worker.postMessage({ type: 'load', ...images });
 }
 const chosen = async (id) => {
@@ -121,9 +151,14 @@ const chosen = async (id) => {
 $('start').addEventListener('click', async (e) => {
     e.target.blur();
     const app = await chosen('app');
-    if (!app) { $('status').textContent = 'Choose a firmware image first.'; return; }
-    start({ app, eeprom: await chosen('eeprom'), bootloader: await chosen('bootloader') });
+    if (!app) { status('bad', 'Choose a firmware image first'); return; }
+    start({ app, eeprom: await chosen('eeprom'), bootloader: await chosen('bootloader') }, $('app').files[0].name);
 });
+
+const get = async (path) => {
+    const r = await fetch(path);
+    return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+};
 
 // Commands that only make sense with a page; the rest go to the radio.
 async function relayed(line) {
@@ -132,12 +167,11 @@ async function relayed(line) {
     if (word === 'face') return { failed: false, text: canvas.toDataURL('image/png') };
     if (word === 'click') { // click X Y [SECONDS], in face units: through the real handlers
         const [fx, fy, seconds = 0.3] = rest.map(Number);
-        const r = canvas.getBoundingClientRect();
-        const scale = Math.min(r.width / canvas.width, r.height / canvas.height);
+        const [scale, left, top] = fitted();
         const at = {
             pointerId: 1, bubbles: true,
-            clientX: r.left + (r.width - canvas.width * scale) / 2 + fx * scale,
-            clientY: r.top + (r.height - canvas.height * scale) / 2 + fy * scale,
+            clientX: left + fx * scale,
+            clientY: top + fy * scale,
         };
         canvas.dispatchEvent(new PointerEvent('pointerdown', at));
         await new Promise((done) => setTimeout(done, 1000 * seconds));
@@ -148,15 +182,29 @@ async function relayed(line) {
 }
 
 // With `ra89r-emu ... -c "serve PORT"` the page takes its images and commands
-// from there; on any other web server it waits for the user's files.
+// from there.  On any other web server it starts the firmware published beside
+// it, demo.bin, if there is one, and takes the user's own files.
 async function bridge() {
-    const get = async (path) => {
-        const r = await fetch(path);
-        return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
-    };
-    if (!(await fetch('bridge')).ok) return;
+    if (!(await fetch('bridge')).ok) {
+        const demo = await get('demo.bin');
+        if (demo) {
+            const run = () => {
+                start({ app: demo }, 'the open firmware, ra89r_fw, with an empty flash chip');
+                // an empty chip has no channels: type a frequency into each VFO
+                for (const line of ['run 4', 'key 1 4 5 5 0 0', 'key EXIT 4 3 3 5 0 0', 'key EXIT']) command(line);
+                $('mhz').value = '145.500';
+            };
+            $('demo').hidden = false;
+            $('demo').addEventListener('click', (e) => { e.target.blur(); run(); });
+            run();
+        } else {
+            $('own').open = true;
+        }
+        return;
+    }
     const app = await get('app.bin');
-    if (app) start({ app, eeprom: await get('eeprom.bin'), bootloader: await get('bootloader.bin') });
+    if (app) start({ app, eeprom: await get('eeprom.bin'), bootloader: await get('bootloader.bin') }, 'the images given to ra89r-emu');
+    else $('own').open = true;
     for (;;) {
         try {
             const r = await fetch('next');
@@ -167,7 +215,7 @@ async function bridge() {
                 headers: { 'X-Command': r.headers.get('X-Command'), 'X-Failed': reply.failed ? '1' : '0' },
             });
         } catch {
-            $('status').textContent = 'lost ra89r-emu';
+            status('bad', 'Lost ra89r-emu');
             return;
         }
     }
