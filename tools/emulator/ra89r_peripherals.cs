@@ -485,149 +485,19 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private readonly byte[] memory = new byte[0x200000];
     }
 
-    // BK4829 + BK4815 on their shared 3-wire bus: two register files, no radio.
-    // A register reads back what was last written (0 until then), except what
-    // was set from the monitor with SetRegister.
-    // Inputs: 0 = BK4829 select, 1 = BK4815 select, 2 = SCL, 3 = SDA.
-    public class PY32_BKBus : IDoubleWordPeripheral, IKnownSize, IGPIOReceiver
-    {
-        public PY32_BKBus()
-        {
-            SDA = new GPIO();
-            Reset();
-        }
-
-        public GPIO SDA { get; private set; }
-
-        public long Size { get { return 4; } }
-        public uint ReadDoubleWord(long offset) { return 0; }
-        public void WriteDoubleWord(long offset, uint value) { }
-
-        public void Reset()
-        {
-            chip = -1;
-            clock = false;
-            Array.Clear(registers, 0, registers.Length);
-        }
-
-        // Monitor commands.  Chip is 4829 or 4815.
-        public void SetRegister(int name, int register, int value)
-        {
-            registers[name == 4815 ? 1 : 0, register & 0x7F] = (ushort)value;
-        }
-
-        public ushort GetRegister(int name, int register)
-        {
-            return registers[name == 4815 ? 1 : 0, register & 0x7F];
-        }
-
-        public void TraceTo(string path)
-        {
-            trace = new StreamWriter(path) { AutoFlush = true };
-        }
-
-        public void OnGPIO(int number, bool value)
-        {
-            if(number <= 1)
-            {
-                if(!value)
-                {
-                    chip = number;
-                    bits = 0;
-                    shift = 0;
-                    reading = false;
-                    addressed = false;
-                }
-                else if(chip == number)
-                {
-                    chip = -1;
-                }
-            }
-            else if(number == 2)
-            {
-                if(value && !clock && chip >= 0)
-                {
-                    Clock();
-                }
-                clock = value;
-            }
-            else
-            {
-                data = value;
-            }
-        }
-
-        private void Clock()
-        {
-            if(reading)
-            {
-                Shift();
-                return;
-            }
-            shift = (shift << 1) | (data ? 1u : 0u);
-            bits++;
-            if(!addressed && bits == 8)
-            {
-                // BK4829: R/W in bit 7.  BK4815: R/W in bit 0.
-                var read = chip == 0 ? (shift & 0x80) != 0 : (shift & 1) != 0;
-                register = (int)(chip == 0 ? shift & 0x7F : (shift >> 1) & 0x7F);
-                addressed = true;
-                bits = 0;
-                shift = 0;
-                if(read)
-                {
-                    reading = true;
-                    // register 0 reads as the device id (docs/ra89r_bk4829.md, bk4815.md)
-                    output = register != 0 ? registers[chip, register]
-                                           : chip == 0 ? (ushort)0x4829 : (ushort)0x4816;
-                    Shift();
-                }
-            }
-            else if(addressed && bits == 16)
-            {
-                registers[chip, register] = (ushort)shift;
-                if(trace != null)
-                {
-                    trace.WriteLine("{0} {1:X2} {2:X4}", chip == 0 ? "BK4829" : "BK4815",
-                                    register, shift);
-                }
-                register = (register + 1) & 0x7F;    // burst write
-                bits = 0;
-                shift = 0;
-            }
-        }
-
-        private void Shift()
-        {
-            SDA.Set((output & 0x8000) != 0);
-            output = (ushort)(output << 1);
-        }
-
-        private int chip;
-        private bool clock;
-        private bool data;
-        private bool reading;
-        private bool addressed;
-        private int bits;
-        private int register;
-        private uint shift;
-        private ushort output;
-        private StreamWriter trace;
-        private readonly ushort[,] registers = new ushort[2, 0x80];
-    }
-
     // What the user sees and touches: the ST7565 panel, the keys and the LEDs.
     // Inputs: 0 = CS, 1 = SCK, 2 = DC, 3 = RST, 4 = SDA, 5 = red, 6 = green.
     // Output PTT2 is the one key that is not on the ADC ladder.
     //
     // Keys come from a file that is appended to, one "down NAME" or "up NAME"
-    // per line.  The panel is written to a frame file when it changes: 8 pages
+    // per line; "signal MHZ DBM TONE" and "signal off" set the simulated signal.  The panel is written to a frame file when it changes: 8 pages
     // of 128 bytes (bit 0 on top), then one byte of LEDs (1 red, 2 green).
     public class PY32_FrontPanel : IDoubleWordPeripheral, IKnownSize, IGPIOReceiver
     {
-        public PY32_FrontPanel(IMachine machine, PY32_DMA dma)
+        public PY32_FrontPanel(IMachine machine, PY32_DMA dma, PY32_BKBus rf)
         {
             this.dma = dma;
+            this.rf = rf;
             PTT2 = new GPIO();
             // every 20 ms of the radio's time
             timer = new LimitTimer(machine.ClockSource, 1000000, this, "panel",
@@ -757,7 +627,19 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 foreach(var line in text.Substring(0, end).Split('\n'))
                 {
                     var words = line.Split(' ');
-                    if(words.Length == 2)
+                    if(words.Length == 4 && words[0] == "signal")
+                    {
+                        int dbm;
+                        if(int.TryParse(words[2], out dbm))
+                        {
+                            rf.Signal(words[1], dbm, words[3]);
+                        }
+                    }
+                    else if(words.Length == 2 && words[0] == "signal")
+                    {
+                        rf.NoSignal();
+                    }
+                    else if(words.Length == 2)
                     {
                         pending.Enqueue(Tuple.Create(words[0] == "down", words[1]));
                     }
@@ -832,6 +714,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         };
 
         private readonly PY32_DMA dma;
+        private readonly PY32_BKBus rf;
         private readonly LimitTimer timer;
         private readonly Queue<Tuple<bool, string>> pending = new Queue<Tuple<bool, string>>();
         private readonly byte[,] ram = new byte[8, 132];

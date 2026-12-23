@@ -43,6 +43,34 @@ The app is placed at `0x08004000` in an erased flash and started from its vector
 table.  `--eeprom` is read into memory and never written back.  With `--pty`,
 the first `--seconds` run before the PTY appears.
 
+## The signal model
+
+One signal can be on the air: a frequency, a level and optionally a CTCSS tone
+or DCS code.  In the window it is the bottom row (Enter applies a field).
+Elsewhere:
+
+```sh
+tools/emulator/run.py APP.bin --signal 144.975,-70,ctcss:88.5 --screen
+# Renode monitor: sysbus.rfBus Signal "144.975" -70 "dcs:023N"
+#                 sysbus.rfBus NoSignal
+```
+
+A chip hears it when tuned within 7.5 kHz.  What it then reads:
+
+| | BK4829 | BK4815 |
+|---|---|---|
+| RSSI | `0x67` = (dBm + 160) x 2, floor 100 VHF / 58 UHF | `0x44<6:0>` = dBm + 126, floor 12 |
+| noise | `0x65`, `0x63` fall as the level rises | `0x43` falls; SNR `0x44<13:8>` = dBm + 120 |
+| squelch | `0x0C<1>` by the RSSI marks in `0x78`; interrupts in `0x02` | the firmware decides from the above |
+| CTCSS | `0x68` measured tone; interrupt when within 3 Hz of `0x07` | `0x74` flags when within 1 Hz of `0x5B` |
+| DCS | interrupt when the word in `0x08` matches, either polarity | `0x74` flags from `0x5F`/`0x60`; polarity in `0x5E<2>` |
+
+The levels are straight lines through the few figures in `docs/`, **not
+measurements**: do not read sensitivity or squelch thresholds off them.  There
+is one signal, no interference, image, adjacent-channel leakage, shared front
+end, modulation or audio; AM is treated like FM; the chips' frequency and tone
+*scan* registers never find anything.
+
 ## What is modelled
 
 | part | model |
@@ -57,13 +85,12 @@ the first `--seconds` run before the PTY appears.
 | LEDs | PA13 red, PA14 green |
 | SPI NOR (PY25Q16) | read, fast read, program, sector erase, ids; never busy |
 | SPI1 | polled transfers to that flash (the stock; our firmware bit-bangs it) |
-| BK4829 / BK4815 | register files: read back the last write, 0 until then; register `0x00` reads `0x4829` / `0x4816` |
+| BK4829 / BK4815 | read back the last write, 0 until then; id in `0x00`; status registers follow the signal model |
 | TIM2, TIM4 | Renode's STM32 timer (the stock's interrupts) |
 | TIM1/7, DAC, SYSCFG, PWR, EXTI, FLASH regs | storage only (no PWM, tone or backlight) |
 
 Not modelled: the backlight, sound, BK1080, Bluetooth module, internal flash
-programming, and anything RF or analog.  RSSI and squelch registers read 0
-unless set with `sysbus.rfBus SetRegister 4829 0x67 <value>` in the monitor.
+programming, and anything analog.
 
 Key changes reach the radio at least 200 ms (radio time) apart, so that a quick
 click survives the firmware's debounce and its key beep, which blocks the main
@@ -79,6 +106,10 @@ tried.
 
 The `d` console command dumps the bring-up screen buffer, not the K1 GUI's, so
 it prints a blank screen; use `--screen`.
+
+With the signal model, `ra89r_fw` opens its squelch on either chip, gates audio
+by CTCSS and DCS, and its range scan stops on the signal; the stock shows BUSY
+and signal bars.  The stock's tone squelch has not been tried.
 
 The stock image (RA89R V49) shows its splash and main screen, moves the VFO on
 `DOWN`, prints its calibration debug lines on USART1 and programs both RF chips.

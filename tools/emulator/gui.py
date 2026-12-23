@@ -5,7 +5,7 @@
 
 Click the keys (hold for a long press), or use the PC keyboard: digits, Up,
 Down, Enter = F (menu), Esc = A/B (exit), # and *, Space = PTT, F1/F2 = side
-keys.  Needs Renode and GTK 4 for Python (python3-gobject).  See
+keys.  The bottom row puts a simulated signal on the air.  Needs Renode and GTK 4 for Python (python3-gobject).  See
 docs/ra89r_emulator.md.
 """
 import argparse
@@ -75,6 +75,11 @@ class Radio:
         with open(self.keys, "a") as f:
             f.write("%s %s\n" % ("down" if down else "up", name))
 
+    def signal(self, mhz=None, dbm=0, tone="none"):
+        """Put a signal on the air; no frequency takes it away."""
+        with open(self.keys, "a") as f:
+            f.write("signal off\n" if mhz is None else "signal %s %d %s\n" % (mhz, dbm, tone))
+
     def release_all(self):
         for name in list(self.held):
             self.key(name, False)
@@ -120,7 +125,7 @@ class Window(Gtk.ApplicationWindow):
                 pad.attach(button, column, row, 1, 1)
 
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        for widget in (self.screen, self.status, pad):
+        for widget in (self.screen, self.status, pad, self.signal_row()):
             right.append(widget)
 
         box = Gtk.Box(spacing=10, margin_top=12, margin_bottom=12,
@@ -139,6 +144,38 @@ class Window(Gtk.ApplicationWindow):
 
         GLib.timeout_add(50, self.refresh)
 
+    def signal_row(self):
+        """The simulated signal: what the two receivers can hear."""
+        self.on_air = Gtk.ToggleButton(label="Signal", focusable=False)
+        self.mhz = Gtk.Entry(text="144.975", width_chars=10)
+        self.dbm = Gtk.SpinButton.new_with_range(-130, 0, 1)
+        self.dbm.set_value(-80)
+        self.tone = Gtk.Entry(text="none", width_chars=11,
+                              tooltip_text="none, ctcss:88.5, dcs:023N or dcs:023I")
+        self.on_air.connect("toggled", self.send_signal)
+        self.dbm.connect("value-changed", self.send_signal)
+        for entry in (self.mhz, self.tone):
+            entry.connect("activate", self.send_signal)    # Enter applies
+
+        row = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        for widget in (self.on_air, self.mhz, Gtk.Label(label="MHz"), self.dbm,
+                       Gtk.Label(label="dBm"), self.tone):
+            row.append(widget)
+        return row
+
+    def send_signal(self, *_):
+        self.set_focus(None)                               # keys go to the radio again
+        if not self.on_air.get_active():
+            self.radio.signal()
+            return
+        mhz, tone = self.mhz.get_text().strip(), self.tone.get_text().strip() or "none"
+        try:
+            float(mhz)
+        except ValueError:
+            self.on_air.set_active(False)
+            return
+        self.radio.signal(mhz, self.dbm.get_value_as_int(), "".join(tone.split()))
+
     def button(self, name, label):
         button = Gtk.Button(label=label, focusable=False)
         click = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
@@ -150,6 +187,8 @@ class Window(Gtk.ApplicationWindow):
         return button
 
     def on_key(self, _controller, keyval, _code, _state, down):
+        if down and isinstance(self.get_focus(), Gtk.Text):
+            return False                    # typing into one of the signal fields
         name = PC_KEYS.get(Gdk.keyval_name(keyval))
         if name is None:
             return False

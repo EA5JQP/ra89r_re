@@ -72,11 +72,12 @@ spiFlash: Miscellaneous.PY32_SPIFlash @ sysbus 0xF0000000
 rfBus: Miscellaneous.PY32_BKBus @ sysbus 0xF0000010
     SDA -> gpioB@12
 
-// ST7565 (CS PA11, SCK PA8, DC PA10, RST PA9, SDA PB15), keys, LEDs PA13/PA14
-panel: Miscellaneous.PY32_FrontPanel @ sysbus 0xF0000020
-    dma: dma1
-    PTT2 -> gpioB@9
-
 // the stock drives the same flash with the hardware SPI1 (our firmware bit-bangs it)
 spi1: Miscellaneous.PY32_SPI @ sysbus 0x40013000
     flash: spiFlash
+
+// ST7565 (CS PA11, SCK PA8, DC PA10, RST PA9, SDA PB15), keys, LEDs PA13/PA14
+panel: Miscellaneous.PY32_FrontPanel @ sysbus 0xF0000020
+    dma: dma1
+    rf: rfBus
+    PTT2 -> gpioB@9

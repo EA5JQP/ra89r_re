@@ -93,6 +93,10 @@ def main():
     )
     ap.add_argument("--screen", action="store_true", help="print the display at the end")
     ap.add_argument("--png", metavar="FILE", help="save the display at the end")
+    ap.add_argument(
+        "--signal", metavar="MHZ,DBM[,TONE]",
+        help="a signal on the air after --seconds; TONE is ctcss:88.5 or dcs:023N",
+    )
     ap.add_argument("--rf-trace", metavar="FILE", help="log every RF register write")
     ap.add_argument("--log", help="keep Renode's own log in this file")
     args = ap.parse_args()
@@ -103,6 +107,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ra89r-emu-") as tmp:
         commands = monitor_script(tmp, args.app, args.bootloader, args.eeprom, args.rf_trace)
         commands.append('emulation RunFor "%f"' % args.seconds)
+        if args.signal:
+            parts = args.signal.split(",") + ["none"]
+            commands += ['sysbus.rfBus Signal "%s" %d "%s"' % (parts[0], int(parts[1]), parts[2]),
+                         'emulation RunFor "2"']
         # One character every 100 ms: slow enough that the firmware takes each
         # as typed, not as part of a CAT burst.
         for char in args.send:

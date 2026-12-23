@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a built ra89r_fw in Renode and check console, flash, display and keys.
+"""Boot a built ra89r_fw in Renode and check console, flash, display, keys and signal.
 
     test_emulator.py [APP.bin] [--stock STOCK.bin]
 
@@ -10,9 +10,12 @@ Needs Renode and a target build, so it is not part of firmware/tools/check_all.s
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
+
+import run
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -35,6 +38,51 @@ def stock_checks(image):
         ("stock: reaches a screen", before.count("\u2588") > 100),
         ("stock: takes a key press", bool(after) and after != before),
     ]
+
+
+def signal_checks(app):
+    """Both receivers: a signal opens the audio, and on a toned channel only
+    the right tone does.  Read from the chip model, so the radio is not
+    disturbed."""
+    results = []
+    # audio register and its "unmuted" value, per chip
+    for chip, register, unmuted in ((4815, 0x49, 0x1A02), (4829, 0x47, 0x6142)):
+        with tempfile.TemporaryDirectory(prefix="ra89r-emu-test-") as tmp:
+            commands = run.monitor_script(
+                tmp, app, eeprom=os.path.join(REPO, "stock_eeprom.bin"))
+            commands.append('emulation RunFor "4"')
+            if chip == 4829:     # console 9: VFO A to the other transceiver
+                commands += ["sysbus.usart1 WriteChar %d" % ord("9"), 'emulation RunFor "1"']
+
+            def heard(tone):
+                if tone is None:
+                    commands.append("sysbus.rfBus NoSignal")
+                else:
+                    commands.append('sysbus.rfBus Signal "144.975" -70 "%s"' % tone)
+                commands.extend(['emulation RunFor "2"', 'echo "AUDIO"',
+                                 "sysbus.rfBus GetRegister %d %d" % (chip, register)])
+
+            heard("none")
+            heard(None)
+            # menu item 4 is RxCTCS; UP from OFF picks 67.0 Hz
+            keys = ["MENU", "DOWN", "DOWN", "DOWN", "MENU", "UP", "MENU", "EXIT"]
+            commands += ['sysbus.panel Tap "%s"' % k for k in keys]
+            commands.append('emulation RunFor "4"')
+            heard("ctcss:88.5")
+            heard(None)
+            heard("ctcss:67.0")
+            heard(None)
+            commands.append("quit")
+            out = subprocess.run(run.renode_command(commands), capture_output=True,
+                                 text=True, errors="replace", timeout=600).stdout
+        # the value follows each AUDIO mark (the echoed script has it quoted)
+        audio = [int(v, 16) == unmuted for v in
+                 re.findall(r"^AUDIO\s+(0x[0-9A-Fa-f]+)", out, re.MULTILINE)]
+        results += [
+            ("BK%d: signal opens audio" % chip, audio[:2] == [True, False]),
+            ("BK%d: CTCSS gates audio" % chip, audio[2:] == [False, False, True, False]),
+        ]
+    return results
 
 
 def main():
@@ -68,6 +116,7 @@ def main():
         ("draws the display", screens[0].count("\u2588") > 100),
         ("keys drive the menu", len(set(screens)) == 3),
     ]
+    checks += signal_checks(app)
     if args.stock:
         checks += stock_checks(args.stock)
     for name, ok in checks:
