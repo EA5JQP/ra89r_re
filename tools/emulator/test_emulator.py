@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a built ra89r_fw in Renode and check console and flash model.
+"""Boot a built ra89r_fw in Renode and check console, flash, display and keys.
 
     test_emulator.py [APP.bin]
 
@@ -12,6 +12,16 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+
+
+def screen(app, keys):
+    proc = subprocess.run(
+        [sys.executable, os.path.join(HERE, "run.py"), app,
+         "--eeprom", os.path.join(REPO, "stock_eeprom.bin"),
+         "--keys", keys, "--screen"],
+        capture_output=True, text=True, errors="replace", timeout=600)
+    start = proc.stdout.rfind("\n+---", 0, proc.stdout.rfind("\n+---"))
+    return proc.stdout[start:] if start >= 0 else ""
 
 
 def main():
@@ -29,12 +39,17 @@ def main():
         if os.path.exists(trace):
             with open(trace) as f:
                 writes = sum(1 for _ in f)
+    # MENU opens the menu, two DOWNs move to item 03: the screen must differ
+    # from the boot screen and from the menu's first item.
+    screens = [screen(app, keys) for keys in ("", "MENU", "MENU DOWN DOWN")]
     checks = [
         ("boots", "boot complete." in out),
         ("loads the codeplug", "radio: channel 0, 144.97500 MHz" in out),
         ("answers a console command", "reset cause power-on" in out),
         ("flash erase/program/read", "write test PASS" in out),
         ("traces RF writes", writes > 0),
+        ("draws the display", screens[0].count("\u2588") > 100),
+        ("keys drive the menu", len(set(screens)) == 3),
     ]
     for name, ok in checks:
         print("%-28s %s" % (name, "ok" if ok else "FAIL"))

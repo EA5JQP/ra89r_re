@@ -27,7 +27,13 @@ adc1: Miscellaneous.PY32_ADC @ sysbus 0x40012400
 syscfg: Miscellaneous.PY32_Storage @ sysbus 0x40010000
 
 gpioA: Miscellaneous.PY32_GPIO @ sysbus 0x48000000
+    8 -> panel@1
+    9 -> panel@3
+    10 -> panel@2
+    11 -> panel@0
     12 -> rfBus@2
+    13 -> panel@5
+    14 -> panel@6
     15 -> spiFlash@0
 gpioB: Miscellaneous.PY32_GPIO @ sysbus 0x48000400
     3 -> spiFlash@1
@@ -35,6 +41,7 @@ gpioB: Miscellaneous.PY32_GPIO @ sysbus 0x48000400
     8 -> rfBus@0
     12 -> rfBus@3
     13 -> rfBus@1
+    15 -> panel@4
 gpioC: Miscellaneous.PY32_GPIO @ sysbus 0x48000800
 gpioD: Miscellaneous.PY32_GPIO @ sysbus 0x48000C00
 gpioE: Miscellaneous.PY32_GPIO @ sysbus 0x48001000
@@ -51,3 +58,8 @@ spiFlash: Miscellaneous.PY32_SPIFlash @ sysbus 0xF0000000
 // BK4829 (select PB8) and BK4815 (select PB13): SCL PA12, SDA PB12
 rfBus: Miscellaneous.PY32_BKBus @ sysbus 0xF0000010
     SDA -> gpioB@12
+
+// ST7565 (CS PA11, SCK PA8, DC PA10, RST PA9, SDA PB15), keys, LEDs PA13/PA14
+panel: Miscellaneous.PY32_FrontPanel @ sysbus 0xF0000020
+    dma: dma1
+    PTT2 -> gpioB@9

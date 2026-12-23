@@ -6,6 +6,8 @@ using System.IO;
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
 using Antmicro.Renode.Peripherals.Bus;
+using Antmicro.Renode.Peripherals.Timers;
+using Antmicro.Renode.Time;
 
 namespace Antmicro.Renode.Peripherals.Miscellaneous
 {
@@ -177,17 +179,27 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             }
         }
 
+        // A new conversion result for one rank of the keypad scan.
+        public void SetSample(int rank, uint value)
+        {
+            samples[rank] = value;
+            if((regs[0x08 / 4] & 1u) != 0)
+            {
+                Fill();
+            }
+        }
+
         private void Fill()
         {
             var target = regs[0x14 / 4];     // CMAR
-            // ranks: PA2 PA3 PA6 PA7 PB0 (keys, idle high), PB1 (pack sense)
-            var samples = new uint[] { 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xC30 };
             for(var i = 0; i < samples.Length; i++)
             {
                 sysbus.WriteDoubleWord(target + (uint)(4 * i), samples[i]);
             }
         }
 
+        // ranks: PA2 PA3 PA6 PA7 PB0 (keys, idle high), PB1 (pack sense)
+        private readonly uint[] samples = { 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xFFF, 0xC30 };
         private uint reads;
         private readonly IBusController sysbus;
     }
@@ -486,5 +498,233 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         private ushort output;
         private StreamWriter trace;
         private readonly ushort[,] registers = new ushort[2, 0x80];
+    }
+
+    // What the user sees and touches: the ST7565 panel, the keys and the LEDs.
+    // Inputs: 0 = CS, 1 = SCK, 2 = DC, 3 = RST, 4 = SDA, 5 = red, 6 = green.
+    // Output PTT2 is the one key that is not on the ADC ladder.
+    //
+    // Keys come from a file that is appended to, one "down NAME" or "up NAME"
+    // per line.  The panel is written to a frame file when it changes: 8 pages
+    // of 128 bytes (bit 0 on top), then one byte of LEDs (1 red, 2 green).
+    public class PY32_FrontPanel : IDoubleWordPeripheral, IKnownSize, IGPIOReceiver
+    {
+        public PY32_FrontPanel(IMachine machine, PY32_DMA dma)
+        {
+            this.dma = dma;
+            PTT2 = new GPIO();
+            // every 20 ms of the radio's time
+            timer = new LimitTimer(machine.ClockSource, 1000000, this, "panel",
+                                   limit: 20000, direction: Direction.Ascending,
+                                   enabled: true, eventEnabled: true);
+            timer.LimitReached += Tick;
+            Reset();
+        }
+
+        public GPIO PTT2 { get; private set; }
+
+        public long Size { get { return 4; } }
+        public uint ReadDoubleWord(long offset) { return 0; }
+        public void WriteDoubleWord(long offset, uint value) { }
+
+        public void Reset()
+        {
+            Array.Clear(ram, 0, ram.Length);
+            page = column = argument = 0;
+            on = inverse = false;
+            dirty = true;
+        }
+
+        // Monitor commands.
+        public void Connect(string keyFile, string frameFile)
+        {
+            keys = keyFile;
+            frame = frameFile;
+            // a new signal is low, which the radio would read as PTT2 held
+            PTT2.Set(false);
+            PTT2.Set(true);
+        }
+
+        public void Tap(string name)
+        {
+            pending.Enqueue(Tuple.Create(true, name));
+            pending.Enqueue(Tuple.Create(false, name));
+        }
+
+        public void OnGPIO(int number, bool value)
+        {
+            switch(number)
+            {
+            case 0:
+                if(value != cs) { bits = 0; }
+                cs = value;
+                break;
+            case 1:
+                if(value && !sck && !cs)
+                {
+                    shift = (byte)((shift << 1) | (sda ? 1 : 0));
+                    if(++bits == 8)
+                    {
+                        bits = 0;
+                        if(dc) { Data(shift); } else { Command(shift); }
+                    }
+                }
+                sck = value;
+                break;
+            case 2: dc = value; break;
+            case 3: if(!value) { Reset(); } break;
+            case 4: sda = value; break;
+            case 5: red = value; dirty = true; break;
+            case 6: green = value; dirty = true; break;
+            }
+        }
+
+        private void Command(byte c)
+        {
+            if(argument != 0)                     // second byte of 0x81 / 0xF8
+            {
+                argument = 0;
+                return;
+            }
+            if((c & 0xF0) == 0xB0) { page = c & 0x0F; }
+            else if((c & 0xF0) == 0x10) { column = (column & 0x0F) | ((c & 0x0F) << 4); }
+            else if((c & 0xF0) == 0x00) { column = (column & 0xF0) | c; }
+            else if(c == 0x81 || c == 0xF8) { argument = c; }
+            else if(c == 0xA6 || c == 0xA7) { inverse = c == 0xA7; dirty = true; }
+            else if(c == 0xAE || c == 0xAF) { on = c == 0xAF; dirty = true; }
+        }
+
+        private void Data(byte d)
+        {
+            if(page < 8 && column < 132)
+            {
+                dirty |= ram[page, column] != d;
+                ram[page, column++] = d;
+            }
+        }
+
+        private void Tick()
+        {
+            if(keys != null)
+            {
+                ReadKeys();
+            }
+            ApplyKey();
+            if(frame != null && dirty)
+            {
+                dirty = false;
+                WriteFrame();
+            }
+        }
+
+        private void ReadKeys()
+        {
+            if(!File.Exists(keys))
+            {
+                return;
+            }
+            using(var stream = new FileStream(keys, FileMode.Open, FileAccess.Read,
+                                              FileShare.ReadWrite))
+            {
+                if(stream.Length <= consumed)
+                {
+                    return;
+                }
+                stream.Position = consumed;
+                var text = new StreamReader(stream).ReadToEnd();
+                var end = text.LastIndexOf('\n');
+                if(end < 0)
+                {
+                    return;
+                }
+                consumed += end + 1;              // ASCII only
+                foreach(var line in text.Substring(0, end).Split('\n'))
+                {
+                    var words = line.Split(' ');
+                    if(words.Length == 2)
+                    {
+                        pending.Enqueue(Tuple.Create(words[0] == "down", words[1]));
+                    }
+                }
+            }
+        }
+
+        // At most one change per 200 ms, so a quick click still gets past the
+        // firmware's debounce and the key beep, which blocks its main loop.
+        private void ApplyKey()
+        {
+            if(wait > 0)
+            {
+                wait--;
+                return;
+            }
+            if(pending.Count == 0)
+            {
+                return;
+            }
+            var change = pending.Dequeue();
+            var down = change.Item1;
+            if(change.Item2 == "PTT2")
+            {
+                PTT2.Set(!down);
+            }
+            else
+            {
+                Tuple<int, uint> key;
+                if(!Keys.TryGetValue(change.Item2, out key))
+                {
+                    this.Log(LogLevel.Warning, "unknown key {0}", change.Item2);
+                    return;
+                }
+                dma.SetSample(key.Item1, down ? key.Item2 : 0xFFF);
+            }
+            wait = 9;
+        }
+
+        private void WriteFrame()
+        {
+            var data = new byte[8 * 128 + 1];
+            for(var p = 0; p < 8; p++)
+            {
+                for(var x = 0; x < 128; x++)
+                {
+                    // the glass starts at controller column 4
+                    var value = ram[p, x + 4];
+                    data[p * 128 + x] = !on ? (byte)0 : inverse ? (byte)~value : value;
+                }
+            }
+            data[8 * 128] = (byte)((red ? 1 : 0) | (green ? 2 : 0));
+            File.WriteAllBytes(frame + ".tmp", data);
+            File.Move(frame + ".tmp", frame, true);
+        }
+
+        // name -> (scan rank, level in the middle of the key's ADC window);
+        // the windows are driver/keypad.c's
+        private static readonly Dictionary<string, Tuple<int, uint>> Keys =
+            new Dictionary<string, Tuple<int, uint>>
+        {
+            { "PTT", Tuple.Create(0, 0x03Eu) }, { "SIDE1", Tuple.Create(0, 0x526u) },
+            { "SIDE2", Tuple.Create(0, 0x7CAu) },
+            { "9", Tuple.Create(1, 0x03Eu) }, { "F", Tuple.Create(1, 0x400u) },
+            { "0", Tuple.Create(1, 0x92Eu) }, { "STAR", Tuple.Create(1, 0xB37u) },
+            { "EXIT", Tuple.Create(2, 0x03Eu) }, { "UP", Tuple.Create(2, 0x400u) },
+            { "DOWN", Tuple.Create(2, 0x92Eu) }, { "MENU", Tuple.Create(2, 0xB37u) },
+            { "3", Tuple.Create(3, 0x03Eu) }, { "2", Tuple.Create(3, 0x400u) },
+            { "1", Tuple.Create(3, 0x92Eu) }, { "4", Tuple.Create(3, 0xB37u) },
+            { "6", Tuple.Create(4, 0x03Eu) }, { "5", Tuple.Create(4, 0x400u) },
+            { "8", Tuple.Create(4, 0x92Eu) }, { "7", Tuple.Create(4, 0xB37u) },
+        };
+
+        private readonly PY32_DMA dma;
+        private readonly LimitTimer timer;
+        private readonly Queue<Tuple<bool, string>> pending = new Queue<Tuple<bool, string>>();
+        private readonly byte[,] ram = new byte[8, 132];
+        private string keys;
+        private string frame;
+        private long consumed;
+        private int wait;
+        private bool cs = true, sck, dc, sda, red, green, on, inverse, dirty;
+        private byte shift;
+        private int bits, page, column, argument;
     }
 }
