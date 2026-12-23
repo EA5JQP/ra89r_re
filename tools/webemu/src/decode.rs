@@ -1,6 +1,6 @@
 //! Thumb / Thumb-2 decoding into a fixed record, so that execution does no
 //! bit picking.  Covers what the two firmwares have executed; the rest
-//! decodes as `Bad` and stops the machine.  No FPU or DSP yet.
+//! decodes as `Bad` and stops the machine.  FPU instructions are left to fpu.rs.  No DSP yet.
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Op {
@@ -12,7 +12,7 @@ pub enum Op {
     Mul, Mla, Mls, Umull, Smull, Umlal, Smlal, Udiv, Sdiv,
     Ldr, Str, Ldrd, Strd, LdrLit, Ldm, Stm, Tbb, Tbh,
     B, Bl, Bx, Blx, Cbz, Cbnz, Cps, Mrs, Msr,
-    Wfi, Svc, Bkpt, Ssat, Usat, Strex, Sxtah, Uxtah, Sxtab, Uxtab, Umaal, Revsh, Smulxy, Smlaxy,
+    Wfi, Svc, Bkpt, Ssat, Usat, Strex, Sxtah, Uxtah, Sxtab, Uxtab, Umaal, Revsh, Smulxy, Smlaxy, Fpu,
 }
 
 #[derive(Clone, Copy)]
@@ -260,6 +260,10 @@ pub fn decode32(h1: u32, h2: u32, pc: u32) -> Insn {
         i.op = if h1 & 0x10 != 0 { Op::Ldr } else { Op::Strex };
         i.size = if h2 & 0x10 != 0 { 2 } else { 1 };
         i.rd = rt as u8; i.rn = rn as u8; i.ra = rm as u8;
+    } else if h1 >> 10 == 0b111011 && h2 & 0x0E00 == 0x0A00 {
+        // coprocessors 10 and 11: the FPU picks it apart when it runs
+        i.op = Op::Fpu;
+        i.imm = h1 << 16 | h2;
     } else if h1 >> 9 == 0b1110100 {
         if h1 & 0x40 == 0 {
             // load/store multiple

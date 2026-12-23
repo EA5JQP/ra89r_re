@@ -3,6 +3,7 @@ pub mod chips;
 pub mod cpu;
 pub mod decode;
 pub mod devices;
+mod fpu;
 pub mod periph;
 
 /// The WebAssembly interface.  So far only what the speed check needs: copy

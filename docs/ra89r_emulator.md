@@ -75,10 +75,22 @@ non-zero.
 the console there, for other programs; add a number of seconds to stop by
 itself.
 
-`./test.py` runs the checks.  The stock firmware does **not** run on it yet (no
-FPU): use Renode.  Everything below on what is modelled holds for both, except
+`./test.py` runs the checks, `--stock STOCK.bin` adds the stock's.  The stock
+boots too (single-precision FPU, without the fixed-point conversions); it never
+sleeps, so it runs close to real time rather than many times faster.  Everything
+below on what is modelled holds for both, except
 that the CPU here is ours, one instruction per cycle at 48 MHz, and TIM2/TIM4
 only raise their update interrupt.
+
+### One difference from Renode: what the stock writes to BK4815 `0x0B`
+
+The stock's routine at `0x080069CA` hands the register *value* to a function
+that takes a *pointer* (located in the disassembly, not verified on the radio),
+so what reaches the chip is whatever memory holds at that address -- the last
+time, address `0`, the flash alias, where the bootloader is.  `ra89r-emu` writes
+those bytes (`0x9031` with `--bootloader`, `0xFFFF` without); Renode writes
+`0x0000` there either way, although its monitor reads the bootloader at `0`.
+Why was not found.  Every other RF write of a 12 s boot is the same.
 
 ## The signal model
 

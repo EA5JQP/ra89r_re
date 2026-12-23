@@ -32,6 +32,10 @@ pub struct Cpu {
     // the other stack pointer; r[13] is the one in use
     other_sp: u32,
     control: u32,
+    /// The FPU's registers; `fpca` is CONTROL bit 2, "this context used them".
+    pub(crate) s: [u32; 32],
+    pub(crate) fpscr: u32,
+    pub(crate) fpca: bool,
     primask: bool,
     basepri: u32,
     faultmask: bool,
@@ -54,7 +58,7 @@ impl Cpu {
             cache: vec![EMPTY; FLASH_LEN / 2],
             mem: Mem { flash: vec![0xFF; FLASH_LEN], ram: vec![0; RAM_LEN] },
             io: Periph::new(),
-            now: 0, slept: 0, never_sleep: false, stop_at: 0, other_sp: 0, control: 0, primask: false, basepri: 0, faultmask: false,
+            now: 0, slept: 0, never_sleep: false, stop_at: 0, other_sp: 0, control: 0, s: [0; 32], fpscr: 0, fpca: false, primask: false, basepri: 0, faultmask: false,
             handler: 0, stack: Vec::new(), sleeping: false, scs: vec![0; 0x1000 / 4], enabled: 0,
             pending: 0, lines_seen: 0, system_pending: 0, systick_at: NEVER, fault: None,
         }
@@ -83,7 +87,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn read(&mut self, a: u32, size: u8) -> u32 {
+    pub(crate) fn read(&mut self, a: u32, size: u8) -> u32 {
         let off = a.wrapping_sub(RAM) as usize;
         let src = if off < RAM_LEN - 3 {
             &self.mem.ram[off..off + 4]
@@ -114,7 +118,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn write(&mut self, a: u32, size: u8, v: u32) {
+    pub(crate) fn write(&mut self, a: u32, size: u8, v: u32) {
         let off = a.wrapping_sub(RAM) as usize;
         if off < RAM_LEN - 3 {
             match size {
@@ -275,6 +279,15 @@ impl Cpu {
         (self.n as u32) << 31 | (self.z as u32) << 30 | (self.c as u32) << 29 | (self.v as u32) << 28 | 1 << 24 | self.handler
     }
 
+    pub(crate) fn set_flags(&mut self, v: u32) {
+        self.n = v >> 31 & 1 != 0;
+        self.z = v >> 30 & 1 != 0;
+        self.c = v >> 29 & 1 != 0;
+        self.v = v >> 28 & 1 != 0;
+    }
+
+    // Exception frames: r0-r3, r12, lr, pc, xPSR and, for a context that has
+    // used the FPU, s0-s15, FPSCR and a spare word.
     fn take_exception(&mut self, number: u32) {
         let from_psp = self.handler == 0 && self.control & 2 != 0;
         let mut sp = self.r[13];
@@ -282,14 +295,25 @@ impl Cpu {
         if padded {
             sp -= 4;
         }
-        sp -= 32;
+        let size = if self.fpca { 0x68 } else { 0x20 };
+        sp -= size;
         let frame = [self.r[0], self.r[1], self.r[2], self.r[3], self.r[12], self.r[14], self.r[15],
                      self.xpsr() | (padded as u32) << 9];
         for (k, &v) in frame.iter().enumerate() {
             self.write(sp + 4 * k as u32, 4, v);
         }
+        if self.fpca {
+            for k in 0..16 {
+                self.write(sp + 0x20 + 4 * k as u32, 4, self.s[k]);
+            }
+            self.write(sp + 0x60, 4, self.fpscr);
+        }
         self.r[13] = sp;
         self.r[14] = if self.handler != 0 { 0xFFFF_FFF1 } else if from_psp { 0xFFFF_FFFD } else { 0xFFFF_FFF9 };
+        if self.fpca {
+            self.r[14] &= !0x10;
+            self.fpca = false;
+        }
         if from_psp {
             std::mem::swap(&mut self.r[13], &mut self.other_sp);
         }
@@ -319,7 +343,16 @@ impl Cpu {
         for (k, v) in frame.iter_mut().enumerate() {
             *v = self.read(sp + 4 * k as u32, 4);
         }
-        sp += 32;
+        self.fpca = code & 0x10 == 0;
+        if self.fpca {
+            for k in 0..16 {
+                self.s[k] = self.read(sp + 0x20 + 4 * k as u32, 4);
+            }
+            self.fpscr = self.read(sp + 0x60, 4);
+            sp += 0x68;
+        } else {
+            sp += 32;
+        }
         if frame[7] & (1 << 9) != 0 {
             sp += 4;
         }
@@ -328,10 +361,7 @@ impl Cpu {
         self.r[12] = frame[4];
         self.r[14] = frame[5];
         self.r[15] = frame[6] & !1;
-        self.n = frame[7] >> 31 & 1 != 0;
-        self.z = frame[7] >> 30 & 1 != 0;
-        self.c = frame[7] >> 29 & 1 != 0;
-        self.v = frame[7] >> 28 & 1 != 0;
+        self.set_flags(frame[7]);
         // a level-triggered request that is still asserted pends again
         if finished >= 16 && self.io.lines & (1 << (finished - 16)) != 0 {
             self.pending |= 1 << (finished - 16);
@@ -699,7 +729,7 @@ impl Cpu {
                     let v = self.r[rn];
                     let psp_active = self.handler == 0 && self.control & 2 != 0;
                     match i.imm {
-                        0..=3 => { self.n = v >> 31 & 1 != 0; self.z = v >> 30 & 1 != 0; self.c = v >> 29 & 1 != 0; self.v = v >> 28 & 1 != 0; }
+                        0..=3 => self.set_flags(v),
                         8 => if psp_active { self.other_sp = v } else { self.r[13] = v },
                         9 => if psp_active { self.r[13] = v } else { self.other_sp = v },
                         16 => self.primask = v & 1 != 0,
@@ -710,7 +740,8 @@ impl Cpu {
                             if self.handler == 0 && (v ^ self.control) & 2 != 0 {
                                 std::mem::swap(&mut self.r[13], &mut self.other_sp);
                             }
-                            self.control = v & 7;
+                            self.control = v & 3;
+                            self.fpca = v & 4 != 0;
                         }
                         _ => {}
                     }
@@ -726,10 +757,11 @@ impl Cpu {
                         16 => self.primask as u32,
                         17 | 18 => self.basepri,
                         19 => self.faultmask as u32,
-                        20 => self.control,
+                        20 => self.control | (self.fpca as u32) << 2,
                         _ => 0,
                     };
                 }
+                Op::Fpu => if !self.fpu(pc, i.imm) { return self.stop(pc, "unsupported FPU instruction") },
                 Op::Bkpt => return self.stop(pc, "breakpoint"),
                 Op::It | Op::None | Op::Bad => return self.stop(pc, "unsupported instruction"),
             }

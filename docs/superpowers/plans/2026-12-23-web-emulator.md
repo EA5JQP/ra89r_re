@@ -169,6 +169,19 @@ which step 3 will show.  The stock stops at its first FPU instruction
 (`vpush`): step 3 needs the FPU.  `emu serve` and the live page belong to
 step 4.
 
+### Step 3 results (2026-12-23): passes
+
+The stock boots on `ra89r-emu` once the FPU was added (`src/fpu.rs`; FPU
+exception stacking in `cpu.rs`).  `test.py --stock` passes; the screens match
+Renode's for twelve key sequences and with a signal on the air, and so do the RF
+writes but for BK4815 `0x0B` (`docs/ra89r_emulator.md`).
+
+**Speed is the open problem for step 4.**  The stock never sleeps, so real time
+needs 48 million instructions/s: Node 24 gave 59-73 (1.2-1.5 x), headless
+Firefox 160 42-62 (0.9-1.3 x), native 78.  Firefox on this machine has no
+margin, and a slower computer or a phone would run the stock slow.  No
+optimisation has been tried.
+
 ## Steps, each with its gate
 
 1. **Spike.**  Load flash, run each candidate with stub peripherals.
