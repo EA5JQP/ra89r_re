@@ -7,6 +7,7 @@ of its own.
 Build first: cargo build --release (in tools/webemu).  Needs no Renode.
 """
 import argparse
+import json
 import os
 import re
 import select
@@ -113,6 +114,34 @@ def boot_check(app):
     return [("starts through the bootloader", "boot complete." in out)]
 
 
+def mcp_checks(app):
+    """mcp.py, spoken to as a client would."""
+    calls = [("boot", {"firmware": app, "eeprom": EEPROM}), ("press_keys", {"keys": ["MENU"]}),
+             ("press_keys", {"keys": ["NOPE"]}), ("set_key", {"key": "PTT", "action": "down"}),
+             ("set_key", {"key": "PTT", "action": "up"}), ("set_signal", {"mhz": 144.975, "dbm": -70}),
+             ("read_register", {"chip": 4815, "register": 0x49}), ("console", {"send": "i"})]
+    messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    messages += [{"jsonrpc": "2.0", "id": n + 1, "method": "tools/call", "params": {"name": c, "arguments": a}}
+                 for n, (c, a) in enumerate(calls)]
+    proc = subprocess.run([sys.executable, os.path.join(HERE, "mcp.py")], capture_output=True, text=True,
+                          input="".join(json.dumps(m) + "\n" for m in messages), timeout=120)
+    replies = {r["id"]: r.get("result", {}) for r in map(json.loads, proc.stdout.splitlines())}
+
+    def content(n, kind="text"):
+        return "".join(c.get("text" if kind == "text" else "data", "")
+                       for c in replies.get(n, {}).get("content", []) if c["type"] == kind)
+
+    return [
+        ("MCP: boots", "boot complete." in content(1)),
+        ("MCP: keys return a picture", content(2, "image").startswith("iVBOR")),
+        ("MCP: bad key refused", replies.get(3, {}).get("isError") is True),
+        ("MCP: PTT lights the TX LED", "red" in content(4) and "red" not in content(5)),
+        ("MCP: signal and register", content(7) == "0x1A02"),
+        ("MCP: console", "reset cause power-on" in content(8)),
+    ]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("app", nargs="?", default=os.path.join(
@@ -136,6 +165,7 @@ def main():
     ]
     checks += signal_checks(args.app)
     checks += boot_check(args.app)
+    checks += mcp_checks(args.app)
     with tempfile.TemporaryDirectory(prefix="ra89r-emu-test-") as tmp:
         checks += serial_checks(args.app, tmp)
     if args.stock:

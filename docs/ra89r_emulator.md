@@ -65,7 +65,7 @@ target/release/ra89r-emu APP.bin --eeprom ../../stock_eeprom.bin \
 
 Commands come from `-c` (separated by `;`) or from standard input, one per line:
 `run`, `send`, `key`, `tap`, `down`/`up`, `signal`, `screen`, `png`, `uart`,
-`reg`, `serial`, `serve`, `speed`, `quit`; `--help` describes them.  The console output
+`reg`, `led`, `echo`, `serial`, `serve`, `speed`, `quit`; `--help` describes them.  The console output
 not asked for with `uart` is printed at the end.  `--bootloader bootloader.bin`
 starts from reset, `--rf-trace FILE` logs the RF writes, and the flash image is
 never written back.  Failures (an unsupported instruction, a bad command) exit
@@ -133,6 +133,20 @@ time, address `0`, the flash alias, where the bootloader is.  `ra89r-emu` writes
 those bytes (`0x9031` with `--bootloader`, `0xFFFF` without); Renode writes
 `0x0000` there either way, although its monitor reads the bootloader at `0`.
 Why was not found.  Every other RF write of a 12 s boot is the same.
+
+## MCP server
+
+`tools/webemu/mcp.py` (stdlib only) lets an MCP client, such as an agent, drive
+the radio.  Build the emulator, then register it, for example:
+
+```sh
+claude mcp add ra89r-emu -- python3 /path/to/ra89r_re/tools/webemu/mcp.py
+```
+
+It runs its own headless emulator.  With `--url http://127.0.0.1:8000/` it
+drives the radio open in a browser instead (`serve`, above).  Tools: `boot`,
+`press_keys`, `set_key`, `screen`, `set_signal`, `clear_signal`, `run`,
+`console`, `read_register`.  `boot` reads whatever files the client names.
 
 ## The signal model
 

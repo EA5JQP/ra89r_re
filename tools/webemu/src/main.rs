@@ -3,7 +3,8 @@
 //!     ra89r-emu APP.bin [--bootloader IMAGE] [--eeprom IMAGE] [--rf-trace FILE] [-c COMMANDS]
 //!
 //! Commands come from -c (separated by ";") or else from standard input, one
-//! per line.  See docs/ra89r_emulator.md.
+//! per line.  --keep-going prints a failed command and reads the next, for a
+//! program that drives this one.  See docs/ra89r_emulator.md.
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -200,15 +201,17 @@ fn png(frame: &[u8; FRAME_LEN], scale: usize) -> Vec<u8> {
 fn start() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let (mut app, mut bootloader, mut eeprom, mut trace, mut commands) = (None, None, None, None, None);
+    let mut keep_going = false;
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or(format!("{a} needs a value"));
         match a.as_str() {
             "--bootloader" => bootloader = Some(value()?),
             "--eeprom" => eeprom = Some(value()?),
+            "--keep-going" => keep_going = true,
             "--rf-trace" => trace = Some(value()?),
             "-c" => commands = Some(value()?),
             "-h" | "--help" => {
-                println!("ra89r-emu APP.bin [--bootloader IMAGE] [--eeprom IMAGE] [--rf-trace FILE] [-c \"COMMAND; ...\"]\n\n{}\n{HOST_HELP}", commands::HELP);
+                println!("ra89r-emu APP.bin [--bootloader IMAGE] [--eeprom IMAGE] [--rf-trace FILE] [--keep-going] [-c \"COMMAND; ...\"]\n\n{}\n{HOST_HELP}", commands::HELP);
                 return Ok(());
             }
             _ if app.is_none() && !a.starts_with('-') => app = Some(a),
@@ -252,8 +255,11 @@ fn start() -> Result<(), String> {
             }
         } else {
             for line in std::io::stdin().lock().lines() {
-                if !session.command(&line.map_err(|e| e.to_string())?)? {
-                    break;
+                match session.command(&line.map_err(|e| e.to_string())?) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) if keep_going => session.print(format!("error: {e}\n").as_bytes()),
+                    Err(e) => return Err(e),
                 }
             }
         }

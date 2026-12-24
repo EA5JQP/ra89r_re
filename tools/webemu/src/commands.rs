@@ -13,7 +13,9 @@ signal MHZ DBM [TONE]  put a signal on the air (ctcss:88.5, dcs:023N)
 signal off
 screen                 print the display
 uart                   print the console output not yet printed
-reg CHIP REGISTER      a transceiver register, e.g. reg 4829 0x47";
+reg CHIP REGISTER      a transceiver register, e.g. reg 4829 0x47
+led                    which LEDs are lit: red is transmit, green receive
+echo TEXT              print TEXT";
 
 pub fn run(cpu: &mut Cpu, seconds: f64) -> Result<(), String> {
     cpu.run(cpu.now + (seconds * 1e6) as u64 * CYCLES_PER_US);
@@ -75,6 +77,13 @@ pub fn command(cpu: &mut Cpu, printed: &mut usize, line: &str, out: &mut Vec<u8>
             out.extend(ascii_art(&cpu.io.panel.frame()).into_bytes());
             out.push(b'\n');
         }
+        ["led"] => out.extend(match (cpu.io.panel.red, cpu.io.panel.green) {
+            (false, false) => "off\n",
+            (true, false) => "red\n",
+            (false, true) => "green\n",
+            (true, true) => "red green\n",
+        }.bytes()),
+        ["echo", words @ ..] => out.extend(format!("{}\n", words.join(" ")).into_bytes()),
         ["uart"] => {
             out.extend(&cpu.io.console[*printed..]);
             *printed = cpu.io.console.len();
