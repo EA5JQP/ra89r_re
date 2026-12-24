@@ -42,11 +42,6 @@
         <label id="tone-label" hidden>Tone or code<input type="text" id="tone" value="88.5"></label>
       </div>
     </section>
-    <section class="grow">
-      <h2>Serial console <button id="clear" class="quiet">Clear</button></h2>
-      <pre id="console" tabindex="0"></pre>
-      <input type="text" id="typed" placeholder="Type a command and press Enter (h for help)" autocomplete="off">
-    </section>
     <section>
       <details>
         <summary>Keys and controls</summary>
@@ -63,6 +58,11 @@
       </details>
     </section>
   </aside>
+  <section class="terminal">
+    <h2>Serial console <button id="clear" class="quiet">Clear</button></h2>
+    <pre id="console" tabindex="0"></pre>
+    <input type="text" id="typed" placeholder="Type a command and press Enter (h for help)" autocomplete="off">
+  </section>
 </main>
 <footer>
   A simulation, not the radio: nothing seen here is verified on hardware. There is no audio and no RF.

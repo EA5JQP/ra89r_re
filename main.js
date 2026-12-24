@@ -93,7 +93,7 @@ worker.onmessage = ({ data }) => {
         if (data.console) {
             const log = $('console');
             const bottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-            log.textContent = (log.textContent + data.console.replace(/\r/g, '')).slice(-20000);
+            log.textContent = (log.textContent + data.console.replace(/\r/g, '')).slice(-200000);
             if (bottom) log.scrollTop = log.scrollHeight;
         }
         if (data.speed !== undefined) {
