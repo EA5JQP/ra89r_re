@@ -15,7 +15,9 @@ struct Radio {
 }
 
 static RADIO: Mutex<Radio> = Mutex::new(Radio { cpu: None, printed: 0, taken: 0, output: Vec::new() });
-static mut APP: [u8; FLASH_LEN] = [0; FLASH_LEN];
+// an .icf is hex text, a bit over twice the size of the image in it
+const APP_LEN: usize = 3 * FLASH_LEN;
+static mut APP: [u8; APP_LEN] = [0; APP_LEN];
 static mut BOOTLOADER: [u8; 0x4000] = [0; 0x4000];
 // zero, not erased: a 2 MB block of 0xFF would be stored in the .wasm file
 static mut EEPROM: [u8; EEPROM_LEN] = [0; EEPROM_LEN];
@@ -39,17 +41,19 @@ pub extern "C" fn input_ptr() -> *mut u8 {
     &raw mut INPUT as *mut u8
 }
 
-/// Load what was copied into the buffers and reset.  Returns 0 when accepted.
+/// Load what was copied into the buffers and reset.  Returns 0 when accepted;
+/// otherwise the output says why.
 #[no_mangle]
 pub extern "C" fn load(app_len: usize, bootloader_len: usize, eeprom_len: usize) -> u32 {
     // SAFETY: single-threaded; the host has finished writing the buffers.
     let (app, bootloader, eeprom) = unsafe {
-        (core::slice::from_raw_parts(&raw const APP as *const u8, app_len.min(FLASH_LEN)),
+        (core::slice::from_raw_parts(&raw const APP as *const u8, app_len.min(APP_LEN)),
          core::slice::from_raw_parts(&raw const BOOTLOADER as *const u8, bootloader_len.min(0x4000)),
          core::slice::from_raw_parts(&raw const EEPROM as *const u8, eeprom_len.min(EEPROM_LEN)))
     };
     let mut cpu = Cpu::new();
-    if cpu.boot(app, (!bootloader.is_empty()).then_some(bootloader)).is_err() {
+    if let Err(e) = cpu.boot(app, (!bootloader.is_empty()).then_some(bootloader)) {
+        RADIO.lock().unwrap().output = e.into_bytes();
         return 1;
     }
     cpu.io.flash.memory[..eeprom.len()].copy_from_slice(eeprom); // the rest stays erased

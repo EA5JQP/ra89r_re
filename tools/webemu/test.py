@@ -142,6 +142,15 @@ def mcp_checks(app):
     ]
 
 
+def icf_check(app):
+    """The same image wrapped as an .icf boots the same."""
+    with tempfile.TemporaryDirectory(prefix="ra89r-emu-test-") as tmp:
+        packed = os.path.join(tmp, "app.icf")
+        subprocess.run([sys.executable, os.path.join(REPO, "tools", "ra89r.py"), "mkicf", app, packed,
+                        "--base", "0x08004000"], check=True, capture_output=True)
+        return [("boots from an .icf", "boot complete." in emulate(packed, ["run 4"]))]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("app", nargs="?", default=os.path.join(
@@ -165,6 +174,7 @@ def main():
     ]
     checks += signal_checks(args.app)
     checks += boot_check(args.app)
+    checks += icf_check(args.app)
     checks += mcp_checks(args.app)
     with tempfile.TemporaryDirectory(prefix="ra89r-emu-test-") as tmp:
         checks += serial_checks(args.app, tmp)

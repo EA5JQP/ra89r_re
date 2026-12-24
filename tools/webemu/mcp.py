@@ -115,7 +115,7 @@ KEY = {"type": "string", "enum": KEYS}
 TOOLS = [
     ("boot", "Start (or restart) a radio and run it for 5 seconds. Without arguments: our firmware, "
      "ra89r_fw, with an erased flash chip (no channels). Paths are files on this computer.",
-     schema(firmware={"type": "string", "description": "raw application image linked at 0x08004000"},
+     schema(firmware={"type": "string", "description": ".icf update file, or raw application image linked at 0x08004000"},
             eeprom={"type": "string", "description": "external flash dump; never written back"},
             bootloader={"type": "string"})),
     ("press_keys", "Press keys in turn, and return the screen afterwards. MENU is the radio's F key, "
@@ -217,8 +217,8 @@ class Server:
         if method == "initialize":
             return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
                     "serverInfo": {"name": "ra89r-emu", "version": "0.1.0"},
-                    "instructions": "An emulator of the RA89R handheld radio. It is a model: nothing seen "
-                    "here is verified on the real radio. Call boot first, unless driving a browser radio."}
+                    "instructions": "An emulator of the RA89R handheld radio: real firmware on a model of "
+                    "the hardware, so radio behaviour is not proven by it. Call boot first, unless driving a browser radio."}
         if method == "ping":
             return {}
         if method == "tools/list":

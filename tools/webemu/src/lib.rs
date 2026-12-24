@@ -4,6 +4,7 @@ pub mod commands;
 pub mod cpu;
 pub mod decode;
 pub mod devices;
+pub mod icf;
 mod fpu;
 pub mod periph;
 

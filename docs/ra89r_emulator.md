@@ -1,8 +1,9 @@
 # RA89R emulator (Renode)
 
 `tools/emulator/` runs an unmodified application image on a model of the radio.
-It checks the firmware against **our model**, so nothing seen here counts as
-*verified* (`docs/README.md`).
+The firmware is the one the radio runs; the hardware around it is **our model**,
+so a behaviour of that hardware seen here does not count as *verified*
+(`docs/README.md`).
 
 ## Use
 
@@ -133,6 +134,13 @@ time, address `0`, the flash alias, where the bootloader is.  `ra89r-emu` writes
 those bytes (`0x9031` with `--bootloader`, `0xFFFF` without); Renode writes
 `0x0000` there either way, although its monitor reads the bootloader at `0`.
 Why was not found.  Every other RF write of a 12 s boot is the same.
+
+## `.icf` files
+
+Wherever a firmware image is taken (`ra89r-emu`, the page, the MCP `boot`), an
+`.icf` update file works too (`src/icf.rs`; `tools/ra89r.py` is the authority on
+the format).  The public page ships no maker's firmware: visitors bring their
+own.
 
 ## MCP server
 

@@ -16,7 +16,7 @@ async function load({ app, eeprom, bootloader }) {
     bytes(x.app_ptr(), app.length).set(app);
     if (bootloader) bytes(x.bootloader_ptr(), bootloader.length).set(bootloader);
     if (eeprom) bytes(x.eeprom_ptr(), eeprom.length).set(eeprom.subarray(0, 0x200000));
-    if (x.load(app.length, bootloader?.length ?? 0, Math.min(eeprom?.length ?? 0, 0x200000))) throw new Error('the firmware image does not fit');
+    if (x.load(app.length, bootloader?.length ?? 0, Math.min(eeprom?.length ?? 0, 0x200000))) throw new Error(output());
     due = performance.now();
     meter = { wall: due, radio: 0 };
     running = true;

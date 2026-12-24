@@ -69,9 +69,17 @@ impl Cpu {
         }
     }
 
-    /// Load an application image linked at 0x08004000.  Starts at its vector
+    /// Load an application image linked at 0x08004000, raw or as the .icf the
+    /// radio's updater takes.  Starts at its vector
     /// table, as the bootloader would -- or, given the bootloader, at reset.
     pub fn boot(&mut self, app: &[u8], bootloader: Option<&[u8]>) -> Result<(), String> {
+        let decoded;
+        let app = if crate::icf::looks_like(app) {
+            decoded = crate::icf::decode(app, FLASH + 0x4000, FLASH_LEN - 0x4000)?;
+            &decoded[..]
+        } else {
+            app
+        };
         let mut table = FLASH + 0x4000;
         if let Some(image) = bootloader {
             if image.len() > 0x4000 {
